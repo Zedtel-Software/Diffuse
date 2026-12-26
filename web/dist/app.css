@@ -54,7 +54,7 @@ button:disabled { opacity: .5; cursor: default; }
 .mark { width: 30px; height: 30px; flex: none; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='104' fill='%230c2b26'/%3E%3Cpath d='M312.2 116.9A150 150 0 0 1 404.5 276.9' fill='none' stroke='%23fffdf7' stroke-width='66' stroke-linecap='round'/%3E%3Cpath d='M348.3 374.2A150 150 0 0 1 163.7 374.2' fill='none' stroke='%23fffdf7' stroke-width='66' stroke-linecap='round'/%3E%3Cpath d='M107.5 276.9A150 150 0 0 1 199.8 116.9' fill='none' stroke='%23fffdf7' stroke-width='66' stroke-linecap='round'/%3E%3Ccircle cx='256' cy='256' r='52' fill='%23e9ab35'/%3E%3C/svg%3E") center / contain no-repeat; }
 .zedtel { color: var(--teal); font-weight: 800; letter-spacing: -.3px; }
 .zedtel i { font-style: normal; color: var(--gold); position: relative; }
-.zedtel i::before { content: ""; position: absolute; left: 1px; top: -1px; width: 3px; height: 3px; border-radius: 50%; background: var(--gold); }
+.zedtel i::before { content: ""; position: absolute; left: calc(.178em - 1.5px); top: -1px; width: 3px; height: 3px; border-radius: 50%; background: var(--gold); }
 
 .top {
   position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 20px; flex-wrap: wrap;

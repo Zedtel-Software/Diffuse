@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="diffuse.svg" alt="Diffuse logo" width="128">
+  <img src=".github/logo.webp" alt="Diffuse logo" width="260">
 </p>
 
 <h1 align="center">Diffuse</h1>

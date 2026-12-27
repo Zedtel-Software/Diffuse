@@ -10,7 +10,7 @@
 Diffuse records live TV from your IPTV playlist with ffmpeg, marks commercial breaks with Comskip, and
 serves live channels and recordings over HLS. It comes with a web admin.
 
-Diffuse includes no channels or content. You bring your own IPTV playlist and guide.
+Diffuse includes **no** channels or content, **nor does it facilitate copyright infringement**. You bring your own IPTV playlist and guide.
 
 ## What it does
 

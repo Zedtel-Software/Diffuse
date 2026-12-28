@@ -39,6 +39,7 @@ func TestPlayout(t *testing.T) {
 		"wide":   make("wide.mkv", "-f", "lavfi", "-i", "testsrc=s=640x272:r=24000/1001:d=6", "-f", "lavfi", "-i", "sine=r=44100:d=6", "-c:v", "libx264", "-c:a", "aac", "-ac", "1"),
 		"silent": make("silent.mp4", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=4", "-c:v", "libx264"),
 		"short":  make("short.mp4", "-f", "lavfi", "-i", "testsrc=s=720x480:r=30:d=2", "-f", "lavfi", "-i", "sine=d=2", "-c:v", "libx264", "-c:a", "aac"),
+		"long":   make("long.mkv", "-f", "lavfi", "-i", "testsrc=s=320x180:r=30:d=50", "-f", "lavfi", "-i", "sine=d=50", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac"),
 		"broken": filepath.Join(dir, "broken.mp4"),
 	}
 	_ = os.WriteFile(files["broken"], []byte("this is no video"), 0o644)
@@ -48,10 +49,10 @@ func TestPlayout(t *testing.T) {
 	var tl Timeline
 	at := begin
 	for _, x := range []struct {
-		item string
-		sec  float64
-	}{{"wide", 5}, {"silent", 4}, {"short", 4}, {"broken", 3}, {"", 2}, {"wide", 6}, {"wide", 600}} {
-		e := Entry{Start: at, Stop: at.Add(seconds(x.sec)), Kind: Show, Item: x.item}
+		item    string
+		in, sec float64
+	}{{"long", 40, 5}, {"silent", 0, 4}, {"short", 0, 4}, {"broken", 0, 3}, {"", 0, 2}, {"wide", 0, 6}, {"long", 1, 600}} { // the first starts late in its file
+		e := Entry{Start: at, Stop: at.Add(seconds(x.sec)), Kind: Show, Item: x.item, In: x.in}
 		if x.item == "" {
 			e.Kind = Gap
 		}
@@ -87,7 +88,7 @@ func TestPlayout(t *testing.T) {
 	}
 	took := time.Now()
 	path := record("out.ts", 22)
-	if d := time.Since(took); d < 11*time.Second || d > 30*time.Second {
+	if d := time.Since(took); d < 11*time.Second || d > 19*time.Second {
 		t.Errorf("22 seconds arrived in %s; it should keep about %s ahead of the clock", d, lead)
 	}
 
@@ -114,7 +115,7 @@ func TestPlayout(t *testing.T) {
 		last = pts
 	}
 	// The broken file costs a moment; everything else must join seamlessly.
-	if worst > 5 {
+	if worst > 1 {
 		t.Errorf("a hole of %.2f s", worst)
 	}
 	holes := 0

@@ -1,7 +1,6 @@
 package station
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -40,9 +39,6 @@ type Player struct {
 	mu     sync.Mutex
 	hubs   map[string]*hub
 	silent map[string]bool // items found to have no audio
-
-	paceOnce sync.Once
-	paces    bool
 }
 
 const (
@@ -69,18 +65,6 @@ func PickEncoder(ffmpeg, want string) string {
 		}
 	}
 	return "libx264"
-}
-
-// ffmpegPaces reports whether ffmpeg can start with a burst and then keep to the clock by itself
-// (6.1 and later). With an older one, encode holds it back.
-func (p *Player) ffmpegPaces() bool {
-	p.paceOnce.Do(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		out, _ := exec.CommandContext(ctx, p.FFmpeg, "-hide_banner", "-h", "full").Output()
-		p.paces = bytes.Contains(out, []byte("-readrate_initial_burst"))
-	})
-	return p.paces
 }
 
 // Running reports whether a station is being encoded.
@@ -290,10 +274,6 @@ func (j job) head() time.Duration { return max(time.Second, j.burst) }
 
 func (p *Player) args(j job) []string {
 	num := func(d time.Duration) string { return strconv.FormatFloat(d.Seconds(), 'f', 3, 64) }
-	var pace []string
-	if p.ffmpegPaces() {
-		pace = []string{"-readrate", "1", "-readrate_initial_burst", strconv.FormatFloat(j.head().Seconds(), 'f', 1, 64)}
-	}
 	size := fmt.Sprintf("%dx%d", p.Width, p.Height)
 	silence := []string{"-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"}
 
@@ -301,7 +281,6 @@ func (p *Player) args(j job) []string {
 	if p.Encoder == "h264_vaapi" {
 		args = append(args, "-vaapi_device", p.Device)
 	}
-	args = append(args, pace...)
 	graph := ""
 	if j.input == "" {
 		args = append(args, "-f", "lavfi", "-i", fmt.Sprintf("color=c=black:s=%s:r=%d", size, frameRate))
@@ -378,7 +357,10 @@ func (p *Player) encode(ctx context.Context, j job, h *hub) error {
 		return err
 	}
 	h.begin()
-	began, first, own := time.Now(), int64(-1), !p.ffmpegPaces()
+	// Keeping to the clock is done here, by not reading, which makes ffmpeg wait. Its own
+	// -readrate differs too much between versions: 5 has no burst, and 8.0 ignores the burst
+	// and waits out everything before the point it starts from.
+	began, first := time.Now(), int64(-1)
 	buf := make([]byte, packet*348) // 64 KB of whole packets
 	total := 0
 	for {
@@ -391,11 +373,11 @@ func (p *Player) encode(ctx context.Context, j job, h *hub) error {
 			}
 			h.send(buf[:n-n%packet])
 			total += n
-			if at := clock(buf[:n-n%packet]); own && at >= 0 {
+			if at := clock(buf[:n-n%packet]); at >= 0 {
 				if first < 0 {
 					first = at
 				}
-				// The clock is 33 bits. Not reading makes ffmpeg wait.
+				// The clock is 33 bits.
 				sent := time.Duration((at-first)&(1<<33-1)) * time.Second / 90000
 				if early := sent - j.head() - time.Since(began); early > 0 && sent <= j.length+time.Minute {
 					select {

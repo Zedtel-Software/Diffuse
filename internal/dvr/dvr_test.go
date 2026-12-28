@@ -70,7 +70,7 @@ func TestRecordThenExport(t *testing.T) {
 	e, st := newEngine(t, 2)
 	_ = st.PutChannel(store.Channel{ID: "apex", Name: "Apex One", StreamURL: url})
 
-	r, _, err := e.Schedule(NewRecording{Title: "Midnight Frequency", ChannelID: "apex", Start: time.Now(), DurationSeconds: 5})
+	r, _, err := e.Schedule(NewRecording{Title: "Midnight Frequency", ChannelID: "apex", Start: time.Now(), DurationSeconds: 12})
 	if err != nil {
 		t.Fatal(err)
 	}

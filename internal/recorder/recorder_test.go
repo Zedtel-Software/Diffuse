@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -54,7 +55,7 @@ func TestRecordsHLSUntilEnd(t *testing.T) {
 	progress := make(chan Progress, 100)
 	r.OnProgress = func(p Progress) { progress <- p }
 	out := filepath.Join(t.TempDir(), "rec")
-	if err := r.Start(Job{ID: "r1", StreamURL: srv.URL + "/index.m3u8", Dir: out, Until: time.Now().Add(6 * time.Second)}); err != nil {
+	if err := r.Start(Job{ID: "r1", StreamURL: srv.URL + "/index.m3u8", Dir: out, Until: time.Now().Add(12 * time.Second)}); err != nil { // enough for a slow start
 		t.Fatal(err)
 	}
 	if !r.Running("r1") {
@@ -77,6 +78,31 @@ func TestRecordsHLSUntilEnd(t *testing.T) {
 		t.Errorf("playlist = %+v", info)
 	}
 	if res.Bytes == 0 || r.Running("r1") {
+		t.Errorf("result = %+v", res)
+	}
+}
+
+// A stream that only starts as the recording ends leaves a playlist with headers and no video.
+func TestNothingCapturedIsAFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a shell")
+	}
+	// Stands in for ffmpeg: writes what it leaves then (the playlist is its last argument), when asked to stop.
+	late := filepath.Join(t.TempDir(), "ffmpeg")
+	script := `#!/bin/sh
+read -r q
+for last; do :; done
+printf headers > "$(dirname "$last")/seg_00000.ts"
+printf '#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:0.000000,\nseg_00000.ts\n#EXT-X-ENDLIST\n' > "$last"
+`
+	if err := os.WriteFile(late, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r, results := newRecorder(t)
+	r.FFmpeg = late
+	out := filepath.Join(t.TempDir(), "rec")
+	_ = r.Start(Job{ID: "late", StreamURL: "http://127.0.0.1:1/x", Dir: out, Until: time.Now().Add(time.Second)})
+	if res := <-results; res.Err == nil || res.Seconds > 0 || res.Bytes == 0 || res.Attempts != 1 {
 		t.Errorf("result = %+v", res)
 	}
 }

@@ -185,10 +185,13 @@ loop:
 	info, readErr := hlsutil.Read(playlist)
 	res := Result{ID: job.ID, Seconds: info.Seconds, Bytes: hlsutil.DirSize(job.Dir), Stopped: c.stopped, Attempts: attempts}
 	switch {
-	case info.Segments == 0 && lastErr != nil:
+	case info.Seconds > 0:
+	case lastErr != nil:
 		res.Err = lastErr
-	case info.Segments == 0 && readErr != nil:
+	case readErr != nil:
 		res.Err = fmt.Errorf("no video was captured: %w", readErr)
+	default: // only the stream's headers: it ended before the first picture came
+		res.Err = errors.New("no video was captured before it ended")
 	}
 
 	r.mu.Lock()

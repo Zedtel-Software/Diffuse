@@ -193,7 +193,7 @@ func (e *Engine) onDone(res recorder.Result) {
 	e.wg.Add(1)
 	defer e.wg.Done()
 	now := e.now()
-	if e.shutdown.Load() && res.Stopped && res.Err == nil {
+	if e.shutdown.Load() && res.Stopped { // even with nothing captured yet
 		r, err := e.store.UpdateRecording(res.ID, func(x *store.Recording) {
 			x.CapturedSeconds, x.Bytes = res.Seconds, res.Bytes
 		})

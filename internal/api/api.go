@@ -36,7 +36,7 @@ import (
 )
 
 // Version of the server.
-const Version = "0.2.2"
+const Version = "0.2.4"
 
 // Server wires HTTP handlers to the engine.
 type Server struct {

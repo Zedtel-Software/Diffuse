@@ -31,6 +31,7 @@ import (
 	"github.com/Zedtel-Software/diffuse/internal/egress"
 	"github.com/Zedtel-Software/diffuse/internal/logs"
 	"github.com/Zedtel-Software/diffuse/internal/push"
+	"github.com/Zedtel-Software/diffuse/internal/quotes"
 	"github.com/Zedtel-Software/diffuse/internal/relay"
 	"github.com/Zedtel-Software/diffuse/internal/storage"
 	"github.com/Zedtel-Software/diffuse/internal/store"
@@ -296,6 +297,14 @@ func run(log *slog.Logger, buf *logs.Buffer, cfg config) error {
 		engine.Run(ctx)
 		close(engineDone)
 	}()
+
+	// Quote search, when a Jellyfin server is configured.
+	srv.RadioURL = os.Getenv("DIFFUSE_RADIO_URL")
+	srv.SourcesFile = filepath.Join(cfg.data, "sources.json")
+	if address, key := os.Getenv("DIFFUSE_JELLYFIN_URL"), os.Getenv("DIFFUSE_JELLYFIN_API_KEY"); address != "" && key != "" {
+		srv.Quotes = &quotes.Index{URL: address, Key: key, Dir: filepath.Join(cfg.data, "quotes"), Log: log}
+		go srv.Quotes.Run(ctx)
+	}
 
 	handler := srv.Handler()
 	httpServer := &http.Server{Addr: cfg.addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}

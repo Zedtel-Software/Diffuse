@@ -17,6 +17,10 @@ services:
       COMMERCIAL_DETECTION: "true"
       TZ: ${TZ:-America/Toronto}
       SERVER_NAME: ${SERVER_NAME:-Diffuse}
+      # Quote search over your Jellyfin library's subtitles (see README › Quote search):
+      DIFFUSE_JELLYFIN_URL: ${JELLYFIN_URL:-}
+      DIFFUSE_JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
+      DIFFUSE_RADIO_URL: ${RADIO_URL:-}
       # Away from home (see README › Remote access), e.g. with Tailscale certificates in ./data:
       # PUBLIC_URL: https://nas.tailnet-name.ts.net:8443
       # TLS_CERT: /data/tls.crt

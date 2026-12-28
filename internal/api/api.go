@@ -24,6 +24,7 @@ import (
 	"github.com/Zedtel-Software/diffuse/internal/logs"
 	"github.com/Zedtel-Software/diffuse/internal/m3u"
 	"github.com/Zedtel-Software/diffuse/internal/push"
+	"github.com/Zedtel-Software/diffuse/internal/quotes"
 	"github.com/Zedtel-Software/diffuse/internal/relay"
 	"github.com/Zedtel-Software/diffuse/internal/storage"
 	"github.com/Zedtel-Software/diffuse/internal/store"
@@ -53,6 +54,12 @@ type Server struct {
 	HTTPSPort int
 	// Push sends notifications about recordings (nil: none).
 	Push *push.Notifier
+	// Quotes searches film and show subtitles (nil: not set up).
+	Quotes *quotes.Index
+	// RadioURL is a station site whose stations.json is offered to apps.
+	RadioURL string
+	// SourcesFile keeps the apps' saved sources ("": not offered).
+	SourcesFile string
 
 	events *broadcaster
 }
@@ -86,6 +93,12 @@ func (s *Server) Handler() http.Handler {
 	h("POST /api/v1/exits/{id}/check", s.checkExit)
 	h("GET /api/v1/relay", s.relay)
 
+	h("GET /api/v1/quotes", s.searchQuotes)
+	h("GET /api/v1/radio", s.listRadio)
+	h("GET /api/v1/sources", s.getSources)
+	h("PUT /api/v1/sources", s.putSources)
+	h("GET /api/v1/profiles", s.getProfiles)
+	h("PUT /api/v1/profiles", s.putProfiles)
 	h("GET /api/v1/guide", s.guide)
 	h("POST /api/v1/guide/import", s.importGuide)
 

@@ -10,7 +10,7 @@
 Diffuse records live TV from your IPTV playlist with ffmpeg, marks commercial breaks with Comskip, and
 serves live channels and recordings over HLS. It comes with a web admin.
 
-Diffuse includes **no** channels or content, **nor does it facilitate copyright infringement**. You bring your own IPTV playlist and guide.
+Diffuse includes no channels or content. You bring your own IPTV playlist and guide.
 
 ## What it does
 
@@ -169,6 +169,14 @@ Changing a channel's exit applies to live TV started afterwards and to recording
 Private keys and proxy passwords stay in `db.json`, which is written owner-only (`0600`). The API only returns names, countries and endpoints. `POST /exits/{id}/check` reports the public address and country seen through the exit. It uses Cloudflare's `/cdn-cgi/trace`.
 
 The relay refuses LAN and loopback addresses. A tuner on your network can't be routed through a VPN anyway.
+
+## Quote search
+
+Find a film or episode by something said in it. Set `JELLYFIN_URL` and `JELLYFIN_API_KEY` (Jellyfin › Dashboard › API Keys) and Diffuse indexes the text subtitles Jellyfin already has, embedded or beside the file. Picture subtitles (PGS, VobSub) are not read.
+
+The first run is slow and works the Jellyfin server: it reads each video to pull its subtitle track, one at a time. After that only new items are fetched. The index is kept in `data/quotes` and held in memory.
+
+`GET /api/v1/quotes?q=…` returns the matching lines with their item ID and time.
 
 ## API
 

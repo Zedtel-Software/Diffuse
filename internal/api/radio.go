@@ -1,10 +1,13 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/Zedtel-Software/diffuse/internal/store"
 )
 
 type radioStation struct {
@@ -53,24 +56,47 @@ func (d radioDirectory) stations() []radioStation {
 	return out
 }
 
-// listRadio offers the stations of the site at RadioURL. "enabled" is false without one.
+// listRadio offers the stations of the site at RadioURL and of the radio providers. "enabled" is
+// false without any.
 func (s *Server) listRadio(w http.ResponseWriter, r *http.Request) {
-	if s.RadioURL == "" {
-		writeJSON(w, http.StatusOK, map[string]any{"enabled": false, "stations": []radioStation{}})
-		return
+	var sites []string
+	if s.RadioURL != "" {
+		sites = append(sites, s.RadioURL)
 	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, strings.TrimRight(s.RadioURL, "/")+"/stations.json", nil)
-	var dir radioDirectory
-	if err == nil {
-		var res *http.Response
-		if res, err = s.Fetch.Do(req); err == nil {
-			defer res.Body.Close()
-			err = json.NewDecoder(res.Body).Decode(&dir)
+	for _, p := range s.Store.Providers(store.ProviderRadio) {
+		if (p.Everyone || person(r).Admin) && strings.TrimRight(p.URL, "/") != strings.TrimRight(s.RadioURL, "/") {
+			sites = append(sites, p.URL)
 		}
 	}
-	if err != nil {
+	stations, failed := []radioStation{}, 0
+	for _, site := range sites {
+		list, err := s.radioSite(r.Context(), site)
+		if err != nil {
+			failed++
+			continue
+		}
+		stations = append(stations, list...)
+	}
+	if len(sites) > 0 && failed == len(sites) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "The station list couldn't be read."})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "stations": dir.stations()})
+	writeJSON(w, http.StatusOK, map[string]any{"enabled": len(sites) > 0, "stations": stations})
+}
+
+func (s *Server) radioSite(ctx context.Context, site string) ([]radioStation, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(site, "/")+"/stations.json", nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := s.Fetch.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	var dir radioDirectory
+	if err := json.NewDecoder(res.Body).Decode(&dir); err != nil {
+		return nil, err
+	}
+	return dir.stations(), nil
 }

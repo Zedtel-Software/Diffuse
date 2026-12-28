@@ -23,6 +23,10 @@ type Settings struct {
 	ActiveTarget string `json:"activeTarget,omitempty"`
 	// ServerID identifies this server to the apps across address changes (Bonjour, push).
 	ServerID string `json:"serverId,omitempty"`
+	// PlaylistKey opens every channel in other players and in Jellyfin.
+	PlaylistKey string `json:"playlistKey,omitempty"`
+	// PackagesFrom is the provider packages are mirrored from ("" = set up here).
+	PackagesFrom string `json:"packagesFrom,omitempty"`
 }
 
 func (s *Store) StorageTargets() []StorageTarget {
@@ -112,7 +116,9 @@ type Device struct {
 	// Profile limits notifications to that profile's recordings and everyone's ("" = all).
 	Profile string `json:"profile,omitempty"`
 	// Events it wants: "started", "finished", "failed" (empty = all).
-	Events    []string  `json:"events,omitempty"`
+	Events []string `json:"events,omitempty"`
+	// Account is whose device it is ("" = an administrator's).
+	Account   string    `json:"account,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }

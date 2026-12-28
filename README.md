@@ -4,16 +4,24 @@
 
 <h1 align="center">Diffuse</h1>
 
-<p align="center">A small DVR server for your live TV, by Zedtel. It records at home and streams to the
-<a href="https://github.com/Zedtel-Software/Transfuse">Transfuse</a> app or your browser.</p>
+<p align="center">The media server behind the <a href="https://github.com/Zedtel-Software/Transfuse">Transfuse</a> app, by Zedtel.
+Connect your services to it once, build your own TV channels, and record live TV.</p>
 
-Diffuse records live TV from your IPTV playlist with ffmpeg, marks commercial breaks with Comskip, and
-serves live channels and recordings over HLS. It comes with a web admin.
+You connect Diffuse to your services: Jellyfin, IPTV, an antenna tuner, Calibre, PinePods, radio. The apps
+connect to Diffuse, and get everything from there. Diffuse also records live TV, plays out channels made
+from your own videos, and decides which account sees which channels. It comes with a web admin.
 
-Diffuse includes no channels or content. You bring your own IPTV playlist and guide.
+Diffuse includes **no** channels or content, **nor does it facilitate copyright infringement**. You bring your own.
 
 ## What it does
 
+- **Sources.** Jellyfin, M3U playlists, Xtream Codes, HDHomeRun, folders of videos, Calibre, PinePods and
+  radio. Passwords and keys stay on the server.
+- **Channel builder.** Channels from your own videos, around the clock, with a guide, weekly slots,
+  commercial breaks and a logo.
+- **Accounts and packages.** People sign in with their own name, or their Jellyfin account, and see the
+  channels in their packages.
+- **Playlist for other players.** Every channel as M3U and XMLTV, for Jellyfin, VLC and TV apps.
 - **Live TV.** Watch, pause and rewind. Viewers of one channel share a tuner.
 - **Recording.** Single programmes or series, with no re-encoding. You can watch while it records.
   Dropped streams reconnect, and recordings interrupted by a restart resume.
@@ -46,8 +54,74 @@ go build -o diffuse ./cmd/diffuse
 ./diffuse --password choose-a-password --tuners 2 --recordings-dir ~/Recordings
 ```
 
-Then open <http://localhost:8000>, sign in, and add your playlist (M3U) and guide (XMLTV). In the
+Then open <http://localhost:8000>, sign in, and connect your services under **Sources**. In the
 Transfuse app on the same network, the server appears under **On Your Network**.
+
+## Sources
+
+Add them under **Sources** in the web admin. Diffuse checks each one before saving it.
+
+| Source | What it gives |
+|---|---|
+| Jellyfin | Films, shows and music in the apps, videos for built channels, and sign-in for its users |
+| IPTV playlist, Xtream Codes, HDHomeRun | Channels and their guide, read again every six hours. Filter them by name or group, and renumber them. |
+| Folder | Video files on this server, for built channels. Folder names become tags. |
+| Calibre (OPDS), PinePods, radio | Books, podcasts and stations in the apps |
+
+The apps never get a service's address or credentials. They send their requests to Diffuse, signed in with
+their Diffuse session, and Diffuse passes them on. So the services only need to be reachable from the
+server, and one public address covers all of them. Because of that, Jellyfin, Calibre and PinePods can only
+be added when the server has a password.
+
+If a source stops answering, its channels stay as they were and Diffuse tries again every 15 minutes.
+
+## Accounts and packages
+
+The server's own password signs in an administrator, as before (leave the name empty). For everyone else,
+add accounts under **Accounts**, or connect Jellyfin: its users sign in with the name and password they
+already have, and reach Jellyfin as themselves, with their own progress and parental limits.
+
+A **package** is a list of channel numbers, like `200-299, 500-599`. A channel in a package exists only for
+accounts that have it. For the others it is missing everywhere: channels, guide, live TV, recordings,
+notifications and playlists. Channels in no package are for everyone. When a number is in two packages, the
+first one counts.
+
+With the Zedtel plugin for Jellyfin, turn on **Take TV packages from Jellyfin's Zedtel plugin** on the
+Jellyfin source. Packages and grants are then managed in Jellyfin only, and followed every five minutes.
+Diffuse must sign in to Jellyfin as an administrator for that.
+
+Accounts can record the channels they have, and change only their own recordings. Setting up the server is
+for administrators.
+
+## Channel builder
+
+Under **Channel Builder**, make a channel from your own videos:
+
+1. **Collections** are searches over your libraries, played in order or shuffled:
+   `show:"The Office"`, `type:movie year:[1990 TO 1999]`, `tag:commercials minutes:[0 TO 2]`. Words must all
+   match; `AND`, `OR`, `NOT` and parentheses work. Most ErsatzTV searches can be pasted as they are.
+   One that plays in order can **start at** an episode (`S15E04`, or `South Park S15E04` when it has several
+   shows) or a title. Changing it takes effect after what's on now.
+2. **All day** is what plays, in turn, over and over. **At set times** are weekly slots, at the clock time
+   of the channel's time zone.
+3. Optionally: a collection that fills gaps, programmes that start on the half hour, commercial breaks, and
+   a logo on the picture. Breaks go at a video's chapters, or at black moments when it has none.
+
+The guide is planned three days ahead. A built channel can be watched and recorded like any other and uses
+no tuner. It is encoded only while someone watches, once for everyone watching.
+
+`--encoder auto` uses an NVIDIA card or Apple's hardware encoder when that works, else the processor; name
+the others yourself. In Docker, NVIDIA cards need the NVIDIA container toolkit, and the image has no VAAPI
+drivers.
+
+Videos are read from their path when the server can open it, else through Jellyfin. In Docker, mount your
+videos at the same path Jellyfin uses to read them directly.
+
+## In other players
+
+**Channels** shows a playlist (M3U) and guide (XMLTV) address with a key in it. The administrator's has every
+channel; each account has its own, with its channels. To use Diffuse as Jellyfin's Live TV, add both under
+Dashboard › Live TV. A channel that isn't built here uses a tuner while a player reads it.
 
 ## Moving from Transfuse Server
 
@@ -70,7 +144,10 @@ Every flag has an environment variable. Flags win.
 | `--target` (repeatable) | `TARGETS` (`;`-separated) | | Extra storage: `NAS=/mnt/nas/dvr` or `Google Drive=rclone:gdrive:Diffuse` |
 | `--enable-commercial-detection` | `COMMERCIAL_DETECTION` | `false` (`true` in Docker) | Run Comskip on finished recordings |
 | `--comskip` / `--comskip-ini` | `COMSKIP` / `COMSKIP_INI` | `comskip` | Comskip binary and optional settings. `output_edl=1` is always applied. |
-| `--ffmpeg` / `--rclone` | `FFMPEG` / `RCLONE` | on `PATH` | Tool paths |
+| `--ffmpeg` / `--ffprobe` / `--rclone` | `FFMPEG` / `FFPROBE` / `RCLONE` | on `PATH` | Tool paths |
+| `--encoder` | `ENCODER` | `auto` | For built channels: `auto`, `libx264`, `h264_nvenc`, `h264_vaapi`, `h264_qsv` or `h264_videotoolbox` |
+| `--vaapi-device` | `VAAPI_DEVICE` | `/dev/dri/renderD128` | Graphics device for `h264_vaapi` |
+| `--playout-height` / `--playout-bitrate` | `PLAYOUT_HEIGHT` / `PLAYOUT_BITRATE` | `1080` / `4000` | Picture height and kbit/s of built channels |
 | `--padding-before` / `--padding-after` | | `0` | e.g. `1m`, `2m` |
 | `--name` | `SERVER_NAME` | hostname | Name shown in the apps |
 | `--bonjour` | `BONJOUR` | `true` | Advertise the server on the local network (see below) |
@@ -172,7 +249,7 @@ The relay refuses LAN and loopback addresses. A tuner on your network can't be r
 
 ## Quote search
 
-Find a film or episode by something said in it. Set `JELLYFIN_URL` and `JELLYFIN_API_KEY` (Jellyfin › Dashboard › API Keys) and Diffuse indexes the text subtitles Jellyfin already has, embedded or beside the file. Picture subtitles (PGS, VobSub) are not read.
+Find a film or episode by something said in it. Turn on **Search quotes** on the Jellyfin source, or set `JELLYFIN_URL` and `JELLYFIN_API_KEY` (Jellyfin › Dashboard › API Keys) and Diffuse indexes the text subtitles Jellyfin already has, embedded or beside the file. Picture subtitles (PGS, VobSub) are not read.
 
 The first run is slow and works the Jellyfin server: it reads each video to pull its subtitle track, one at a time. After that only new items are fetched. The index is kept in `data/quotes` and held in memory.
 
@@ -185,10 +262,17 @@ JSON under `/api/v1`. Unless the server is open (no password), send the session 
 | Method & path | |
 |---|---|
 | `GET /status` | Name, `id`, version, `passwordRequired`, `signedIn`. Once signed in, also tuners, storage, export formats, `publicUrl`, `httpsPort` and `pushNotifications`. Public. |
-| `POST /login` `{password, client}` → `{token, expiresAt}` | `401` wrong password, `429` too many tries. Public. |
+| `POST /login` `{username?, password, client}` → `{token, expiresAt}` | Without `username`, the server's own password. `401` wrong password, `429` too many tries. Public. |
 | `POST /logout` | |
 | `GET /channels` · `POST /channels` · `DELETE /channels/{id}` | Manual channels: `{name, streamUrl, number?, logo?}` |
 | `POST /channels/import` | M3U as the body, or `{"url": "…"}`. Replaces previously imported channels. |
+| `GET /sources` | What the apps connect to, reached through this server with the caller's own token |
+| `/connect/{provider}/…` | A service's own API (Jellyfin, Calibre, PinePods). Send the Diffuse token where the service's would go. |
+| `GET /playlist` · `POST /playlist/reset` | The caller's M3U and XMLTV addresses; reset makes new ones |
+| `GET /providers` · `POST` · `PATCH` · `DELETE /providers/{id}` · `POST /providers/{id}/refresh` | Administrators. Secrets are never returned. |
+| `GET /accounts` · `POST` · `PATCH` · `DELETE /accounts/{id}` · `PUT /packages` | Administrators |
+| `GET /stations` · `POST` · `PUT` · `DELETE /stations/{id}` · `POST /stations/{id}/reset` | Administrators. Built channels. |
+| `GET /library/search?q=` | Administrators. What a collection's search finds. |
 | `GET /guide?channel=&from=&to=` · `POST /guide/import` | XMLTV, as a body or `{"url"}`. Programmes match channels by `tvg-id`. |
 | `GET /recordings?status=scheduled,recording&profile=` | Each has `playlistUrl` once there is video. With `profile`, only that profile's recordings and everyone's (no profile). |
 | `POST /recordings` | `{title, channelId \| streamUrl, programmeId?, start, durationSeconds, target?, exit?, profile?, force?}`; `409` `{conflicts, tuners}`. `exit` routes a channel-less stream; channels use their own exit. |
@@ -222,6 +306,9 @@ Recording `status` is one of: `scheduled`, `recording`, `completed`, `stopped` (
 ```
 cmd/diffuse  flags, wiring, graceful shutdown
 internal/api          HTTP API, SSE, HLS serving
+internal/provider     connected services: checking, refreshing, passing requests on
+internal/library      index of videos and its search language
+internal/station      built channels: planning the guide, playing out
 internal/dvr          engine: scheduling, series, conflicts, post-processing, exports
 internal/recorder     ffmpeg capture with reconnects
 internal/hlsutil      playlist parts → index.m3u8

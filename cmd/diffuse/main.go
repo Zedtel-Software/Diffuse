@@ -29,10 +29,13 @@ import (
 	"github.com/Zedtel-Software/diffuse/internal/discovery"
 	"github.com/Zedtel-Software/diffuse/internal/dvr"
 	"github.com/Zedtel-Software/diffuse/internal/egress"
+	"github.com/Zedtel-Software/diffuse/internal/library"
 	"github.com/Zedtel-Software/diffuse/internal/logs"
+	"github.com/Zedtel-Software/diffuse/internal/provider"
 	"github.com/Zedtel-Software/diffuse/internal/push"
 	"github.com/Zedtel-Software/diffuse/internal/quotes"
 	"github.com/Zedtel-Software/diffuse/internal/relay"
+	"github.com/Zedtel-Software/diffuse/internal/station"
 	"github.com/Zedtel-Software/diffuse/internal/storage"
 	"github.com/Zedtel-Software/diffuse/internal/store"
 	"github.com/Zedtel-Software/diffuse/web"
@@ -119,6 +122,11 @@ func main() {
 		apnsTopic     = flag.String("apns-topic", env("APNS_TOPIC", "ca.zedtel.transfuse"), "the app's bundle ID")
 		pushRelay     = flag.String("push-relay", env("PUSH_RELAY", ""), "send push notifications through this relay instead of APNs directly (\"off\" turns off the built-in default)")
 		pushRelayKey  = flag.String("push-relay-key", env("PUSH_RELAY_KEY", ""), "bearer key for --push-relay")
+		ffprobePath   = flag.String("ffprobe", env("FFPROBE", "ffprobe"), "ffprobe binary (comes with ffmpeg)")
+		encoder       = flag.String("encoder", env("ENCODER", "auto"), "video encoder for built channels: auto, libx264, h264_nvenc, h264_vaapi, h264_qsv or h264_videotoolbox")
+		vaapiDevice   = flag.String("vaapi-device", env("VAAPI_DEVICE", "/dev/dri/renderD128"), "graphics device for h264_vaapi")
+		playoutHeight = flag.Int("playout-height", envInt("PLAYOUT_HEIGHT", 1080), "picture height of built channels (480, 720 or 1080)")
+		playoutKbps   = flag.Int("playout-bitrate", envInt("PLAYOUT_BITRATE", 4000), "video bitrate of built channels, in kbit/s")
 		debug         = flag.Bool("debug", envBool("DEBUG", false), "log debug messages")
 		showVersion   = flag.Bool("version", false, "print the version and exit")
 	)
@@ -159,7 +167,7 @@ func main() {
 		paddingBefore: *paddingBefore, paddingAfter: *paddingAfter, name: *name, bonjour: *bonjour,
 		tlsCert: *tlsCert, tlsKey: *tlsKey, acmeDomain: *acmeDomain, acmeEmail: *acmeEmail, httpsPort: *httpsPort, publicURL: *publicURL,
 		apnsKey: *apnsKey, apnsKeyID: *apnsKeyID, apnsTeamID: *apnsTeamID, apnsTopic: *apnsTopic, pushRelay: *pushRelay, pushRelayKey: *pushRelayKey,
-		webhooks: webhooks,
+		webhooks: webhooks, ffprobe: *ffprobePath, encoder: *encoder, vaapiDevice: *vaapiDevice, playoutHeight: *playoutHeight, playoutKbps: *playoutKbps,
 	}); err != nil {
 		log.Error("server stopped", "err", err.Error())
 		os.Exit(1)
@@ -176,6 +184,8 @@ type config struct {
 	paddingBefore, paddingAfter                                                 time.Duration
 	apnsKey, apnsKeyID, apnsTeamID, apnsTopic, pushRelay, pushRelayKey          string
 	webhooks                                                                    []string
+	ffprobe, encoder, vaapiDevice                                               string
+	playoutHeight, playoutKbps                                                  int
 }
 
 func run(log *slog.Logger, buf *logs.Buffer, cfg config) error {
@@ -225,7 +235,25 @@ func run(log *slog.Logger, buf *logs.Buffer, cfg config) error {
 	}
 	defer local.Close(context.Background())
 
-	srv := &api.Server{Name: cfg.name, Store: st, Storage: mgr, Logs: buf, Log: log, Egress: exits, Relay: streamRelay}
+	// Providers, their library, and the channels built from it.
+	if cfg.playoutHeight < 240 || cfg.playoutHeight > 2160 || cfg.playoutKbps < 200 {
+		return errors.New("--playout-height must be 240 to 2160 and --playout-bitrate at least 200")
+	}
+	lib, err := library.Open(filepath.Join(cfg.data, "library"))
+	if err != nil {
+		return err
+	}
+	hub := &provider.Hub{Store: st, Library: lib, FFprobe: cfg.ffprobe, Log: log, Version: api.Version, Client: &http.Client{Transport: providerTransport()}}
+	stations := &station.Manager{Store: st, Library: lib, FFmpeg: cfg.ffmpeg, Log: log, Dir: filepath.Join(cfg.data, "stations"),
+		Player: &station.Player{FFmpeg: cfg.ffmpeg, Encoder: station.PickEncoder(cfg.ffmpeg, cfg.encoder), Device: cfg.vaapiDevice, Width: (cfg.playoutHeight*16/9 + 1) &^ 1, Height: cfg.playoutHeight &^ 1,
+			Kbps: cfg.playoutKbps, Log: log, Open: hub.Open, Cache: filepath.Join(cfg.data, "stations")}}
+	if err := stations.Start(); err != nil {
+		return err
+	}
+	hub.LibraryChanged = stations.Wake
+	local.Station = func(w http.ResponseWriter, r *http.Request) { stations.Player.Serve(w, r, r.PathValue("id")) }
+
+	srv := &api.Server{Providers: hub, Library: lib, Stations: stations, Name: cfg.name, Store: st, Storage: mgr, Logs: buf, Log: log, Egress: exits, Relay: streamRelay}
 
 	// HTTPS for remote access: certificate files, or Let's Encrypt.
 	tlsConfig, err := httpsConfig(cfg, log)
@@ -246,7 +274,7 @@ func run(log *slog.Logger, buf *logs.Buffer, cfg config) error {
 	if err != nil {
 		return err
 	}
-	srv.Push = &push.Notifier{Store: st, Sender: sender, Webhooks: cfg.webhooks, ServerName: cfg.name, Log: log}
+	srv.Push = &push.Notifier{Store: st, Sender: sender, Webhooks: cfg.webhooks, ServerName: cfg.name, Log: log, Allowed: srv.DeviceAllowed}
 	if sender != nil || len(cfg.webhooks) > 0 {
 		via := "none"
 		switch s := sender.(type) {
@@ -269,7 +297,8 @@ func run(log *slog.Logger, buf *logs.Buffer, cfg config) error {
 			}
 			return local.URL(exit, streamURL), nil
 		},
-		Tuners: cfg.tuners, DataDir: cfg.data, FFmpeg: cfg.ffmpeg, Commercials: cfg.commercials,
+		Station: local.StationURL,
+		Tuners:  cfg.tuners, DataDir: cfg.data, FFmpeg: cfg.ffmpeg, Commercials: cfg.commercials,
 		Detector:         comskip.Detector{FFmpeg: cfg.ffmpeg, Comskip: cfg.comskip, INI: cfg.comskipINI},
 		Storage:          mgr,
 		Log:              log,
@@ -279,6 +308,13 @@ func run(log *slog.Logger, buf *logs.Buffer, cfg config) error {
 	}, st)
 	srv.Engine = engine
 	srv.Auth = auth.New(cfg.password, st)
+	srv.Auth.Verify = func(ctx context.Context, name, password string) (store.Account, string, error) {
+		a, token, err := hub.Verify(ctx, name, password)
+		if errors.Is(err, provider.ErrSignIn) {
+			err = auth.ErrWrongPassword
+		}
+		return a, token, err
+	}
 	admin, err := fs.Sub(web.Files, "dist")
 	if err != nil {
 		return err
@@ -292,21 +328,25 @@ func run(log *slog.Logger, buf *logs.Buffer, cfg config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	go hub.Run(ctx)
+	stationsDone := make(chan struct{})
+	go func() {
+		stations.Run(ctx)
+		close(stationsDone)
+	}()
 	engineDone := make(chan struct{})
 	go func() {
 		engine.Run(ctx)
 		close(engineDone)
 	}()
 
-	// Quote search, when a Jellyfin server is configured.
+	// Quote search, when a Jellyfin server is configured: here, or as a provider that asks for it.
 	srv.RadioURL = os.Getenv("DIFFUSE_RADIO_URL")
 	srv.SourcesFile = filepath.Join(cfg.data, "sources.json")
-	if address, key := os.Getenv("DIFFUSE_JELLYFIN_URL"), os.Getenv("DIFFUSE_JELLYFIN_API_KEY"); address != "" && key != "" {
-		srv.Quotes = &quotes.Index{URL: address, Key: key, Dir: filepath.Join(cfg.data, "quotes"), Log: log}
-		go srv.Quotes.Run(ctx)
-	}
+	go keepQuotes(ctx, srv, hub, filepath.Join(cfg.data, "quotes"), log)
 
 	handler := srv.Handler()
+	go srv.KeepSourcesFresh(ctx)
 	httpServer := &http.Server{Addr: cfg.addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	errCh := make(chan error, 1)
 	go func() {
@@ -366,7 +406,49 @@ func run(log *slog.Logger, buf *logs.Buffer, cfg config) error {
 		_ = httpsServer.Shutdown(shutdownCtx)
 	}
 	<-engineDone
+	<-stationsDone
 	return nil
+}
+
+// keepQuotes indexes the Jellyfin library's subtitles while that is turned on.
+func keepQuotes(ctx context.Context, srv *api.Server, hub *provider.Hub, dir string, log *slog.Logger) {
+	var current [2]string
+	stop := func() {}
+	for {
+		want := [2]string{os.Getenv("DIFFUSE_JELLYFIN_URL"), os.Getenv("DIFFUSE_JELLYFIN_API_KEY")}
+		if want[0] == "" || want[1] == "" {
+			want = [2]string{}
+			if p, ok := hub.Jellyfin(); ok && p.Quotes {
+				want = [2]string{p.URL, p.Secret}
+			}
+		}
+		if want != current {
+			stop()
+			current = want
+			srv.Quotes.Store(nil)
+			if want[0] != "" {
+				index := &quotes.Index{URL: want[0], Key: want[1], Dir: dir, Log: log}
+				srv.Quotes.Store(index)
+				var run context.Context
+				run, stop = context.WithCancel(ctx)
+				go index.Run(run)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			stop()
+			return
+		case <-time.After(20 * time.Second):
+		}
+	}
+}
+
+// providerTransport gives up on services that don't answer, but not on long streams.
+func providerTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	t.ResponseHeaderTimeout = 2 * time.Minute
+	return t
 }
 
 func hostname() string {

@@ -17,6 +17,8 @@ services:
       COMMERCIAL_DETECTION: "true"
       TZ: ${TZ:-America/Toronto}
       SERVER_NAME: ${SERVER_NAME:-Diffuse}
+      # Built channels: ENCODER: h264_nvenc with an NVIDIA card (see below), else the processor.
+      # PLAYOUT_HEIGHT: 720
       # Quote search over your Jellyfin library's subtitles (see README › Quote search):
       DIFFUSE_JELLYFIN_URL: ${JELLYFIN_URL:-}
       DIFFUSE_JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
@@ -32,12 +34,16 @@ services:
       - ./recordings:/recordings
       - ./data:/data
       # - /mnt/nas/dvr:/nas/Diffuse
+      # Videos for built channels, best at the same path Jellyfin has them:
+      # - /mnt/media:/media:ro
       # Cloud targets use rclone with ./data/rclone.conf. SMB, SFTP, WebDAV, S3, B2 and FTP can be
       # added from the apps or web admin. Services that sign in through a browser (Google Drive,
       # OneDrive, Dropbox) need `docker compose run --rm --entrypoint rclone diffuse config`
       # once; then pick the remote under Storage › Add Storage.
     # The image runs as uid/gid 1000. Match the owner of your folders if they differ:
     # user: "1000:1000"
+    # An NVIDIA card for built channels (needs the NVIDIA container toolkit):
+    # gpus: all
 
   # ── OpenVPN locations (optional) ────────────────────────────────────────────────
   # WireGuard exits run inside diffuse: paste the provider's .conf under VPN Exits.

@@ -1,8 +1,8 @@
-// Diffuse web admin. Plain JS, no build step; talks to /api/v1 with the session cookie.
+// Diffuse web admin. Plain JS, no build step; talks to api/v1 (relative, so it works under a sub-path) with the session cookie.
 (() => {
   const $ = (sel) => document.querySelector(sel);
   const api = async (path, opts = {}) => {
-    const res = await fetch('/api/v1' + path, {
+    const res = await fetch('api/v1' + path, {
       credentials: 'same-origin',
       ...opts,
       headers: { ...(opts.body && !(opts.body instanceof Blob) && typeof opts.body === 'string' && opts.json !== false ? { 'Content-Type': 'application/json' } : {}), ...(opts.headers || {}) },
@@ -25,21 +25,34 @@
   let recordings = [];
   let logSource = null;
   let tab = 'scheduled';
+  let me = { admin: true }; // who is signed in
+  // Sources, accounts and built channels are in platform.js, which adds its tabs here.
+  const pages = {};
+  window.diffuse = { $, api, esc, fmtTime, fmtDur, pages, refresh: () => refresh(), me: () => me };
 
   // MARK: Sign in
 
-  function showLogin(name) {
+  $('#theme').value = document.documentElement.dataset.theme || '';
+  $('#theme').addEventListener('change', (e) => {
+    const theme = e.target.value;
+    if (theme) document.documentElement.dataset.theme = theme; else delete document.documentElement.dataset.theme;
+    try { if (theme) localStorage.setItem('diffuse-theme', theme); else localStorage.removeItem('diffuse-theme'); } catch { /* private window */ }
+  });
+
+  async function showLogin(name) {
     $('#app').hidden = true;
     $('#login').hidden = false;
     if (name) $('#login-name').textContent = name;
-    $('#password').focus();
+    const status = await fetch('api/v1/status').then((r) => r.json()).catch(() => ({}));
+    $('#username-row').hidden = $('#username-note').hidden = !status.accounts;
+    (status.accounts ? $('#username') : $('#password')).focus();
   }
 
   $('#login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     $('#login-error').textContent = '';
     try {
-      await api('/login', { method: 'POST', body: JSON.stringify({ password: $('#password').value, client: 'Web admin' }) });
+      await api('/login', { method: 'POST', body: JSON.stringify({ ...($('#username').value.trim() ? { username: $('#username').value.trim() } : {}), password: $('#password').value, client: 'Web admin' }) });
       $('#password').value = '';
       start();
     } catch (err) {
@@ -74,10 +87,14 @@
       if (tab === 'channels') await renderChannels();
       if (tab === 'exits' && !exitsRendered) await renderExits();
       if (tab === 'storage') await renderStorage();
+      if (pages[tab]) await pages[tab]();
     } catch (err) {
       if (err.status !== 401) console.error(err);
     }
   }
+
+  // Accounts change only their own recordings.
+  const mine = (r) => me.admin || (me.id && r.account === me.id);
 
   function badge(r) {
     switch (r.status) {
@@ -105,7 +122,7 @@
         <div class="title">${esc(r.title)}</div>
         <div class="sub">${esc(r.channelName || 'Stream')} · started ${fmtTime(r.startedAt || r.start)} · ${fmtDur(r.capturedSeconds)} captured of ${fmtDur(r.durationSeconds)} · ${fmtBytes(r.bytes)}</div>
         <div class="progress"><span style="width:${pct}%"></span></div></div>
-        <button data-watch="${r.id}">Watch</button><button class="danger" data-stop="${r.id}">Stop</button></div>`;
+        <button data-watch="${r.id}">Watch</button>${mine(r) ? `<button class="danger" data-stop="${r.id}">Stop</button>` : ''}</div>`;
     }).join('') : '<div class="empty">Nothing recording right now.</div>';
 
     const upcoming = recs.filter((r) => r.status === 'scheduled');
@@ -113,7 +130,7 @@
       <div class="item"><div class="tile">${esc(initials(r.channelName || r.title))}</div><div class="grow">
         <div class="title">${esc(r.title)} ${r.seriesId ? '<span class="badge ok">SERIES</span>' : ''}</div>
         <div class="sub">${esc(r.channelName || 'Stream')} · ${fmtTime(r.start)} · ${fmtDur(r.durationSeconds)}</div></div>
-        <button data-edit="${r.id}">Edit</button><button class="danger" data-cancel="${r.id}">Cancel</button></div>`).join('')
+        ${mine(r) ? `<button data-edit="${r.id}">Edit</button><button class="danger" data-cancel="${r.id}">Cancel</button>` : ''}</div>`).join('')
       : '<div class="empty">No upcoming recordings. Use “Schedule Recording” to add one.</div>';
 
     const active = series.filter((s) => !s.cancelled);
@@ -122,8 +139,8 @@
       <div class="item"><div class="tile">↻</div><div class="grow">
         <div class="title">${esc(s.title)} ${s.profile ? `<span class="badge">${esc(s.profile.toUpperCase())}</span>` : ''}</div>
         <div class="sub">${s.weekdays.map((d) => days[d]).join(', ')} at ${esc(s.startLocal)} (${esc(s.timeZone || 'UTC')}) · ${fmtDur(s.durationSeconds)}${s.keepLatest ? ` · keeps the latest ${s.keepLatest}` : ''}</div></div>
-        <button data-edit-series="${s.id}">Edit</button>
-        <button class="danger" data-cancel-series="${s.id}">Cancel series</button></div>`).join('')
+        ${mine(s) ? `<button data-edit-series="${s.id}">Edit</button>
+        <button class="danger" data-cancel-series="${s.id}">Cancel series</button>` : ''}</div>`).join('')
       : '<div class="empty">No series.</div>';
   }
 
@@ -140,7 +157,7 @@
           ${r.commercials?.length ? `<span class="muted small">${r.commercials.length} commercial break${r.commercials.length > 1 ? 's' : ''} marked</span>` : r.commercialStatus === 'running' ? '<span class="muted small">Finding commercials…</span>' : ''}
           <div class="actions">
             ${r.status !== 'failed' ? `<button data-watch="${r.id}">Watch</button><button data-download="${r.id}">Download MP4</button>` : ''}
-            <button class="danger" data-delete="${r.id}">Delete</button>
+            ${mine(r) ? `<button class="danger" data-delete="${r.id}">Delete</button>` : ''}
           </div></div></div>`).join('') : '<div class="empty">No recordings yet.</div>';
   }
 
@@ -149,14 +166,36 @@
   async function renderChannels() {
     [channels, exits] = await Promise.all([api('/channels'), api('/exits').catch(() => [])]);
     if (document.activeElement && document.activeElement.matches('#channels select')) return; // don't reset a picker in use
-    const route = (c) => exits.length ? `<select data-channel-exit="${c.id}" title="Route via">
+    const route = (c) => exits.length && me.admin && c.source !== 'station' ? `<select data-channel-exit="${esc(c.id)}" title="Route via">
         <option value="">Direct</option>${exits.map((x) => `<option value="${x.id}" ${c.exit === x.id ? 'selected' : ''}>${flag(x.country)} ${esc(x.name)}</option>`).join('')}</select>` : '';
+    await playlistLinks();
     $('#channels').innerHTML = channels.length ? channels.map((c) => `
       <div class="item">${c.logo ? `<img src="${esc(c.logo)}" alt="" class="tile" style="object-fit:contain;background:#fff">` : `<div class="tile">${esc(c.number || initials(c.name))}</div>`}
-        <div class="grow"><div class="title">${esc(c.name)}</div><div class="sub">${esc([c.number && 'Ch ' + c.number, c.group, c.tvgId].filter(Boolean).join(' · '))}</div></div>
-        ${route(c)}<button data-watch-live="${c.id}">Watch Live</button><button data-record-channel="${c.id}">Record…</button></div>`).join('')
-      : '<div class="empty">No channels yet. Import an M3U playlist above.</div>';
+        <div class="grow"><div class="title">${esc(c.name)}</div><div class="sub">${esc([c.number && 'Ch ' + c.number, c.group, c.source === 'station' ? 'Built here' : c.tvgId].filter(Boolean).join(' · '))}</div></div>
+        ${route(c)}<button data-watch-live="${esc(c.id)}">Watch Live</button><button data-record-channel="${esc(c.id)}">Record…</button></div>`).join('')
+      : `<div class="empty">No channels yet.${me.admin ? ' Add a playlist or tuner under Sources, or build one from your own videos.' : ''}</div>`;
   }
+
+  let linksShown = false;
+  async function playlistLinks(fresh) {
+    if (linksShown && !fresh) return;
+    const x = await api(fresh ? '/playlist/reset' : '/playlist', fresh ? { method: 'POST' } : {});
+    linksShown = true;
+    $('#p-playlist').value = x.playlist;
+    $('#p-guide').value = x.guide;
+    $('#playlist-about').textContent = me.id ? 'Your channels, for Jellyfin, VLC or a TV app.' : 'Every channel, for Jellyfin, VLC or a TV app. Accounts have addresses of their own, with only their channels.';
+  }
+  $('#p-reset').addEventListener('click', () => { if (confirm('Make new addresses? Players using the old ones stop working.')) playlistLinks(true).catch((err) => alert(err.message)); });
+  document.body.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-copy]');
+    if (!b) return;
+    const input = $('#' + b.dataset.copy);
+    input.select();
+    // The clipboard needs https; without it the old way still works.
+    try { await navigator.clipboard.writeText(input.value); } catch { document.execCommand('copy'); }
+    b.textContent = 'Copied';
+    setTimeout(() => { b.textContent = 'Copy'; }, 1500);
+  });
 
   document.body.addEventListener('change', async (e) => {
     const select = e.target.closest('select[data-channel-exit]');
@@ -356,7 +395,7 @@
         x = await api(`/exports/${x.id}`);
       }
       if (x.status !== 'ready') throw new Error(x.error || 'Export failed');
-      location.href = x.downloadUrl;
+      location.href = x.downloadUrl.slice(1);
     } finally {
       button.disabled = false;
       button.textContent = 'Download MP4';
@@ -397,7 +436,8 @@
 
   async function openSchedule(channelId) {
     if (!channels.length) channels = await api('/channels').catch(() => []);
-    $('#s-channel').innerHTML = '<option value="">— Stream URL —</option>' + channels.map((c) => `<option value="${c.id}">${esc((c.number ? c.number + ' · ' : '') + c.name)}</option>`).join('');
+    $('#s-url').parentElement.hidden = !me.admin;
+    $('#s-channel').innerHTML = (me.admin ? '<option value="">— Stream URL —</option>' : '') + channels.map((c) => `<option value="${esc(c.id)}">${esc((c.number ? c.number + ' · ' : '') + c.name)}</option>`).join('');
     $('#s-channel').value = channelId || (channels[0] ? channels[0].id : '');
     const start = new Date(Date.now() + 60_000);
     start.setSeconds(0, 0);
@@ -486,7 +526,7 @@
       skip.hidden = !ad;
       skip.onclick = () => { if (ad) video.currentTime = ad.end; };
     };
-    play(r.playlistUrl);
+    play(r.playlistUrl.slice(1));
   }
 
   // Live TV: join the channel's session, keep it alive while the dialog is open, leave on close.
@@ -505,7 +545,7 @@
         if (err.status === 410) { $('#w-note').textContent = err.message; clearInterval(timer); }
       }), 30000);
       live = { id: s.id, viewer: s.viewer, timer };
-      play(s.playlistUrl);
+      play(s.playlistUrl.slice(1));
     } catch (err) {
       alert(err.status === 409 ? `All tuners are busy. ${err.message}` : err.message);
     } finally {
@@ -548,7 +588,7 @@
     $('#logs').textContent = '';
     const entries = await api(`/logs?level=${$('#log-level').value}&q=${encodeURIComponent($('#log-filter').value)}&limit=1000`);
     entries.forEach(appendLog);
-    logSource = new EventSource('/api/v1/logs/stream');
+    logSource = new EventSource('api/v1/logs/stream');
     logSource.addEventListener('log', (ev) => appendLog(JSON.parse(ev.data)));
   }
   function stopLogs() { if (logSource) { logSource.close(); logSource = null; } }
@@ -560,10 +600,16 @@
   async function start() {
     const status = await api('/status');
     if (status.passwordRequired && !status.signedIn) { showLogin(status.name); return; }
+    me = status.account || { admin: true };
+    document.body.classList.toggle('member', !me.admin);
+    $('#logout').hidden = !status.passwordRequired;
+    if (me.name) $('#logout').textContent = `Sign out ${me.name}`;
     $('#login').hidden = true;
     $('#app').hidden = false;
     selectTab(tab);
-    const events = new EventSource('/api/v1/events');
+    if (start.done) return; // signed in again
+    start.done = true;
+    const events = new EventSource('api/v1/events');
     events.addEventListener('recording', () => refresh());
     setInterval(refresh, 5000);
   }

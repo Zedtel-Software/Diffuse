@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,8 +20,11 @@ import (
 	"github.com/Zedtel-Software/diffuse/internal/auth"
 	"github.com/Zedtel-Software/diffuse/internal/dvr"
 	"github.com/Zedtel-Software/diffuse/internal/egress"
+	"github.com/Zedtel-Software/diffuse/internal/library"
 	"github.com/Zedtel-Software/diffuse/internal/logs"
+	"github.com/Zedtel-Software/diffuse/internal/provider"
 	"github.com/Zedtel-Software/diffuse/internal/relay"
+	"github.com/Zedtel-Software/diffuse/internal/station"
 	"github.com/Zedtel-Software/diffuse/internal/storage"
 	"github.com/Zedtel-Software/diffuse/internal/store"
 )
@@ -57,13 +61,33 @@ func newHarness(t *testing.T, password string, tuners int) *harness {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = loopback.Close(context.Background()) })
+	lib, err := library.Open(filepath.Join(data, "library"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := &provider.Hub{Store: st, Library: lib, FFprobe: "ffprobe", Client: &http.Client{}, Log: log, Version: "test"}
+	s.Providers, s.Library, s.SourcesFile = hub, lib, filepath.Join(data, "sources.json")
+	s.Stations = &station.Manager{Store: st, Library: lib, FFmpeg: "ffmpeg", Log: log, Dir: filepath.Join(data, "stations"),
+		Player: &station.Player{FFmpeg: "ffmpeg", Encoder: "libx264", Width: 320, Height: 180, Kbps: 400, Log: log, Open: hub.Open, Cache: data}}
+	if err := s.Stations.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Stations.Player.StopAll)
+	loopback.Station = func(w http.ResponseWriter, r *http.Request) { s.Stations.Player.Serve(w, r, r.PathValue("id")) }
+	s.Auth.Verify = func(ctx context.Context, name, password string) (store.Account, string, error) {
+		a, token, err := hub.Verify(ctx, name, password)
+		if errors.Is(err, provider.ErrSignIn) {
+			err = auth.ErrWrongPassword
+		}
+		return a, token, err
+	}
 	route := func(exit, streamURL string) (string, error) {
 		if _, err := st.Exit(exit); err != nil {
 			return "", err
 		}
 		return loopback.URL(exit, streamURL), nil
 	}
-	s.Engine = dvr.New(dvr.Config{Tuners: tuners, DataDir: data, FFmpeg: "ffmpeg", Storage: mgr, Log: log, OnRecordingEvent: s.RecordingChanged, Route: route}, st)
+	s.Engine = dvr.New(dvr.Config{Tuners: tuners, DataDir: data, FFmpeg: "ffmpeg", Storage: mgr, Log: log, OnRecordingEvent: s.RecordingChanged, Route: route, Station: loopback.StationURL}, st)
 	h := &harness{t: t, srv: httptest.NewServer(s.Handler()), store: st, local: local, api: s}
 	t.Cleanup(h.srv.Close)
 	return h

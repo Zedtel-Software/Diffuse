@@ -29,8 +29,10 @@ type Notifier struct {
 	Webhooks   []string // POSTed JSON for every event
 	ServerName string
 	Log        *slog.Logger
-	Client     *http.Client
-	now        func() time.Time
+	// Allowed says whether a device's owner may know about a recording (nil: always).
+	Allowed func(store.Device, store.Recording) bool
+	Client  *http.Client
+	now     func() time.Time
 
 	mu    sync.Mutex
 	last  map[string]store.Status
@@ -152,6 +154,9 @@ func (n *Notifier) deliver(d delivery) {
 	if n.Sender != nil {
 		for _, dev := range n.Store.Devices() {
 			if !dev.Wants(d.event) || !forProfile(d.rec.Profile, dev.Profile) {
+				continue
+			}
+			if n.Allowed != nil && !n.Allowed(dev, d.rec) {
 				continue
 			}
 			n.sendTo(dev, d.alert)

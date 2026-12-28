@@ -3,7 +3,7 @@ package web
 
 import "embed"
 
-// Files holds dist/ (index.html, app.js, app.css).
+// Files holds dist/ (the page, its scripts and its style).
 //
 //go:embed dist
 var Files embed.FS

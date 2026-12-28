@@ -183,10 +183,12 @@ func Rewrite(playlist []byte, base *url.URL, link Link) []byte {
 // Local serves the relay on a loopback port for ffmpeg (recordings and live TV), under a
 // random path so other local programs can't use it.
 type Local struct {
-	Relay  *Relay
-	secret string
-	addr   string
-	server *http.Server
+	Relay *Relay
+	// Station plays out a channel built here ({id} in the path). Set it before it's used.
+	Station http.HandlerFunc
+	secret  string
+	addr    string
+	server  *http.Server
 }
 
 // StartLocal listens on 127.0.0.1 (a free port).
@@ -202,6 +204,13 @@ func StartLocal(r *Relay, secret string) (*Local, error) {
 		exit := q.Get("exit")
 		r.Serve(w, req, exit, q.Get("url"), func(upstream string) string { return l.URL(exit, upstream) })
 	})
+	mux.HandleFunc("GET /"+secret+"/station/{id}", func(w http.ResponseWriter, req *http.Request) {
+		if l.Station == nil {
+			http.NotFound(w, req)
+			return
+		}
+		l.Station(w, req)
+	})
 	l.server = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go l.server.Serve(ln)
 	return l, nil
@@ -210,6 +219,11 @@ func StartLocal(r *Relay, secret string) (*Local, error) {
 // URL is the loopback address ffmpeg opens to read `upstream` through `exit`.
 func (l *Local) URL(exit, upstream string) string {
 	return "http://" + l.addr + "/" + l.secret + "/relay?" + url.Values{"exit": {exit}, "url": {upstream}}.Encode()
+}
+
+// StationURL is the loopback address of a channel built here ("station:<id>").
+func (l *Local) StationURL(streamURL string) string {
+	return "http://" + l.addr + "/" + l.secret + "/station/" + url.PathEscape(strings.TrimPrefix(streamURL, "station:"))
 }
 
 func (l *Local) Close(ctx context.Context) error { return l.server.Shutdown(ctx) }

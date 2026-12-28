@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // The apps' other sources (Jellyfin, books, podcasts, TV links, radio), saved by one device
@@ -19,25 +20,55 @@ func (s *Server) sourcesAllowed(w http.ResponseWriter) bool {
 	return true
 }
 
-func (s *Server) getSources(w http.ResponseWriter, _ *http.Request) {
-	s.serveSaved(w, s.SourcesFile, "{}")
+// getSources is what the apps connect to: the providers set up here, reached through Diffuse,
+// and for administrators whatever else a device saved.
+func (s *Server) getSources(w http.ResponseWriter, r *http.Request) {
+	if !s.sourcesAllowed(w) {
+		return
+	}
+	out := map[string]any{}
+	if person(r).Admin {
+		if data, err := os.ReadFile(s.SourcesFile); err == nil {
+			_ = json.Unmarshal(data, &out)
+		}
+	}
+	// A device that is connected through Diffuse may have saved exactly that.
+	for kind, v := range out {
+		if m, ok := v.(map[string]any); ok {
+			if at, _ := m["url"].(string); strings.Contains(at, "/api/v1/connect/") {
+				delete(out, kind)
+			}
+		}
+	}
+	for kind, v := range s.connected(r) {
+		out[kind] = v
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) putSources(w http.ResponseWriter, r *http.Request) {
-	s.keepSaved(w, r, s.SourcesFile, &map[string]any{}, "expected a JSON object")
+	if s.keepSaved(w, r, s.SourcesFile, &map[string]any{}, "expected a JSON object") {
+		go s.ApplySources()
+	}
 }
 
 // The household's profiles (names, pictures, kids mode) sit beside the sources.
-func (s *Server) getProfiles(w http.ResponseWriter, _ *http.Request) {
-	s.serveSaved(w, s.profilesFile(), "[]")
+func (s *Server) getProfiles(w http.ResponseWriter, r *http.Request) {
+	s.serveSaved(w, s.profilesFile(r), "[]")
 }
 
 func (s *Server) putProfiles(w http.ResponseWriter, r *http.Request) {
-	s.keepSaved(w, r, s.profilesFile(), &[]map[string]any{}, "expected a list of profiles")
+	s.keepSaved(w, r, s.profilesFile(r), &[]map[string]any{}, "expected a list of profiles")
 }
 
-func (s *Server) profilesFile() string {
-	return filepath.Join(filepath.Dir(s.SourcesFile), "app-profiles.json")
+// Each account has its own; the server's password shares one set.
+func (s *Server) profilesFile(r *http.Request) string {
+	name := "app-profiles.json"
+	if id := person(r).Account.ID; id != "" {
+		name = "app-profiles-" + filepath.Base(id) + ".json"
+	}
+	return filepath.Join(filepath.Dir(s.SourcesFile), name)
 }
 
 func (s *Server) serveSaved(w http.ResponseWriter, path, empty string) {
@@ -53,14 +84,14 @@ func (s *Server) serveSaved(w http.ResponseWriter, path, empty string) {
 	w.Write(data)
 }
 
-func (s *Server) keepSaved(w http.ResponseWriter, r *http.Request, path string, shape any, complaint string) {
+func (s *Server) keepSaved(w http.ResponseWriter, r *http.Request, path string, shape any, complaint string) bool {
 	if !s.sourcesAllowed(w) {
-		return
+		return false
 	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
 	if err != nil || json.Unmarshal(data, shape) != nil {
 		writeError(w, http.StatusBadRequest, complaint)
-		return
+		return false
 	}
 	tmp := path + ".tmp"
 	if err = os.WriteFile(tmp, data, 0o600); err == nil {
@@ -68,7 +99,8 @@ func (s *Server) keepSaved(w http.ResponseWriter, r *http.Request, path string, 
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "couldn't save")
-		return
+		return false
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"saved": true})
+	return true
 }

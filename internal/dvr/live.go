@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"time"
@@ -41,6 +43,7 @@ type LiveSession struct {
 	RecordingID string `json:"recordingId,omitempty"`
 	Viewers     int    `json:"viewers"`
 
+	station bool // played out here: no tuner
 	dir     string
 	viewers map[string]time.Time // viewer id → last keepalive
 }
@@ -57,6 +60,7 @@ type liveState struct {
 	rec      *recorder.Recorder
 	sessions map[string]*LiveSession // by session id
 	ended    map[string]string       // recently ended session id → reason
+	outside  int                     // channels other players are reading (Stream)
 }
 
 func (e *Engine) liveInit() {
@@ -81,9 +85,14 @@ func (e *Engine) BusyTuners() int {
 }
 
 func (e *Engine) busyLocked() int {
-	n := e.rec.ActiveCount()
+	n := e.rec.ActiveCount() + e.live.outside
+	for _, r := range e.store.Recordings(store.StatusRecording) {
+		if store.IsStation(r.StreamURL) && e.rec.Running(r.ID) {
+			n--
+		}
+	}
 	for _, s := range e.live.sessions {
-		if s.RecordingID == "" {
+		if s.RecordingID == "" && !s.station {
 			n++
 		}
 	}
@@ -116,11 +125,12 @@ func (e *Engine) WatchLive(ctx context.Context, channelID string) (LiveSession, 
 			return out, viewer, e.waitForVideo(ctx, out)
 		}
 	}
-	if e.busyLocked() >= e.cfg.Tuners {
+	station := store.IsStation(ch.StreamURL)
+	if !station && e.busyLocked() >= e.cfg.Tuners {
 		e.mu.Unlock()
 		return LiveSession{}, "", fmt.Errorf("%w (%d of %d)", ErrNoTuner, e.cfg.Tuners, e.cfg.Tuners)
 	}
-	s := &LiveSession{ID: store.NewID(), ChannelID: ch.ID, ChannelName: ch.Name, StartedAt: now, viewers: map[string]time.Time{viewer: now}}
+	s := &LiveSession{ID: store.NewID(), ChannelID: ch.ID, ChannelName: ch.Name, StartedAt: now, station: station, viewers: map[string]time.Time{viewer: now}}
 	s.dir = filepath.Join(e.liveRoot(), s.ID)
 	e.live.sessions[s.ID] = s
 	out := s.snapshot()
@@ -290,6 +300,7 @@ func (e *Engine) tickLive(now time.Time, needTuner bool) {
 			if r, err := e.store.Recording(s.RecordingID); err != nil || r.Status != store.StatusRecording {
 				done = append(done, id)
 			}
+		case s.station: // gives no tuner back
 		default:
 			if oldest == nil || s.StartedAt.Before(oldest.StartedAt) {
 				oldest = s
@@ -313,4 +324,35 @@ func (e *Engine) stopAllLive() {
 	for _, s := range e.LiveSessions() {
 		e.endLive(s.ID, "the server is shutting down")
 	}
+}
+
+// Stream copies a channel to w as MPEG-TS for another player, through its VPN exit if it has
+// one. It uses a tuner while it runs.
+func (e *Engine) Stream(ctx context.Context, channelID string, w io.Writer) error {
+	ch, err := e.store.Channel(channelID)
+	if err != nil {
+		return err
+	}
+	input, err := e.input(ch.ID, ch.StreamURL, "")
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	if e.busyLocked() >= e.cfg.Tuners {
+		e.mu.Unlock()
+		return fmt.Errorf("%w (%d of %d)", ErrNoTuner, e.cfg.Tuners, e.cfg.Tuners)
+	}
+	e.live.outside++
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		e.live.outside--
+		e.mu.Unlock()
+	}()
+	args := append([]string{"-hide_banner", "-loglevel", "error", "-nostdin"}, recorder.InputOptions(input)...)
+	args = append(args, "-i", input, "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-f", "mpegts", "pipe:1")
+	cmd := exec.CommandContext(ctx, e.cfg.FFmpeg, args...)
+	cmd.Stdout = w
+	cmd.WaitDelay = 5 * time.Second
+	return cmd.Run()
 }

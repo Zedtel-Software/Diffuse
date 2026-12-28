@@ -29,7 +29,7 @@ type Channel struct {
 	Logo      string `json:"logo,omitempty"`
 	TVGID     string `json:"tvgId,omitempty"`
 	StreamURL string `json:"streamUrl"`
-	Source    string `json:"source,omitempty"` // e.g. "m3u", "manual"
+	Source    string `json:"source,omitempty"` // "m3u", "manual", "station" or a provider's id
 	// Exit is the VPN exit the stream is fetched through ("" = directly).
 	Exit string `json:"exit,omitempty"`
 }
@@ -66,6 +66,8 @@ type Programme struct {
 	Episode     string    `json:"episode,omitempty"`
 	Start       time.Time `json:"start"`
 	Stop        time.Time `json:"stop"`
+	// Source is the provider or station it came from ("" = imported by hand).
+	Source string `json:"source,omitempty"`
 }
 
 // Segment is a [Start, End) range in seconds from the start of a recording.
@@ -90,9 +92,11 @@ type Series struct {
 	// Profile is whose series it is in the apps ("" = everyone's).
 	Profile string `json:"profile,omitempty"`
 	// KeepLatest keeps only this many finished episodes, deleting older ones (0 = all).
-	KeepLatest int       `json:"keepLatest,omitempty"`
-	CreatedAt  time.Time `json:"createdAt"`
-	Cancelled  bool      `json:"cancelled,omitempty"`
+	KeepLatest int `json:"keepLatest,omitempty"`
+	// Account is who made it ("" = an administrator).
+	Account   string    `json:"account,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	Cancelled bool      `json:"cancelled,omitempty"`
 }
 
 // Recording is one scheduled, running or finished recording.
@@ -106,7 +110,9 @@ type Recording struct {
 	SeriesID    string `json:"seriesId,omitempty"`
 	ProgrammeID string `json:"programmeId,omitempty"` // when scheduled from the guide
 	// Profile is whose recording it is in the apps ("" = everyone's).
-	Profile         string    `json:"profile,omitempty"`
+	Profile string `json:"profile,omitempty"`
+	// Account is who made it ("" = an administrator).
+	Account         string    `json:"account,omitempty"`
 	Description     string    `json:"description,omitempty"`
 	Start           time.Time `json:"start"`
 	DurationSeconds int       `json:"durationSeconds"`
@@ -140,6 +146,10 @@ type Session struct {
 	CreatedAt   time.Time `json:"createdAt"`
 	PasswordTag string    `json:"passwordTag"` // sessions end when the password changes
 	Client      string    `json:"client,omitempty"`
+	// AccountID is who signed in ("" = with the server's password).
+	AccountID string `json:"accountId,omitempty"`
+	// JellyfinToken is this person's own Jellyfin sign-in.
+	JellyfinToken string `json:"jellyfinToken,omitempty"`
 }
 
 // Export is a single-file copy of a recording made for download.

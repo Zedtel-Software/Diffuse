@@ -44,7 +44,7 @@ func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	d := store.Device{Token: token, Environment: req.Environment, Name: strings.TrimSpace(req.Name), Profile: strings.TrimSpace(req.Profile),
-		Events: req.Events, UpdatedAt: time.Now().UTC()}
+		Events: req.Events, Account: person(r).Account.ID, UpdatedAt: time.Now().UTC()}
 	if _, err := s.Store.Device(token); errors.Is(err, store.ErrNotFound) {
 		d.CreatedAt = d.UpdatedAt
 	}
@@ -57,10 +57,20 @@ func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.Store.Devices())
+	me, out := person(r), []store.Device{}
+	for _, d := range s.Store.Devices() {
+		if me.Admin || d.Account == me.Account.ID {
+			out = append(out, d)
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
+	if d, err := s.Store.Device(strings.ToLower(r.PathValue("token"))); err == nil && !person(r).Admin && d.Account != person(r).Account.ID {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
 	if err := s.Store.DeleteDevice(strings.ToLower(r.PathValue("token"))); err != nil {
 		s.fail(w, err)
 		return
@@ -70,6 +80,10 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 
 // testDevice sends a notification now and reports what APNs said.
 func (s *Server) testDevice(w http.ResponseWriter, r *http.Request) {
+	if d, err := s.Store.Device(strings.ToLower(r.PathValue("token"))); err == nil && !person(r).Admin && d.Account != person(r).Account.ID {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
 	err := s.Push.Test(strings.ToLower(r.PathValue("token")))
 	switch {
 	case errors.Is(err, store.ErrNotFound):

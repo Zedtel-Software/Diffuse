@@ -251,15 +251,18 @@ func (r *Recorder) runOnce(job Job, part int, stop <-chan struct{}, log *slog.Lo
 	return nil
 }
 
-func (r *Recorder) args(job Job, part int, ceiling time.Duration) []string {
-	args := []string{"-hide_banner", "-loglevel", "error", "-y"}
-	lower := strings.ToLower(job.StreamURL)
-	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-		args = append(args,
-			"-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_on_network_error", "1",
-			"-reconnect_delay_max", "5", "-rw_timeout", "15000000",
-			"-user_agent", "Diffuse/1.0")
+// InputOptions are ffmpeg's options for reading a live stream: web streams reconnect.
+func InputOptions(streamURL string) []string {
+	lower := strings.ToLower(streamURL)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return nil
 	}
+	return []string{"-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_on_network_error", "1",
+		"-reconnect_delay_max", "5", "-rw_timeout", "15000000", "-user_agent", "Diffuse/1.0"}
+}
+
+func (r *Recorder) args(job Job, part int, ceiling time.Duration) []string {
+	args := append([]string{"-hide_banner", "-loglevel", "error", "-y"}, InputOptions(job.StreamURL)...)
 	segment := r.SegmentSeconds
 	if segment <= 0 {
 		segment = 6

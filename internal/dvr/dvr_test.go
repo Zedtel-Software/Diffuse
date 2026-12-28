@@ -249,8 +249,8 @@ func TestScheduleFromGuide(t *testing.T) {
 	e, st := newEngine(t, 2)
 	_ = st.PutChannel(store.Channel{ID: "apex", Name: "Apex One", TVGID: "apex.ca", StreamURL: "http://example.invalid/apex"})
 	start := time.Now().Add(2 * time.Hour).Truncate(time.Minute)
-	_ = st.ReplaceGuide([]store.Programme{{ID: "p1", ChannelID: "apex", Title: "Midnight Frequency", Description: "Season premiere.",
-		Start: start, Stop: start.Add(75 * time.Minute)}}, time.Now())
+	_ = st.ReplaceGuide(map[string][]store.Programme{"": {{ID: "p1", ChannelID: "apex", Title: "Midnight Frequency", Description: "Season premiere.",
+		Start: start, Stop: start.Add(75 * time.Minute)}}}, time.Now())
 
 	r, _, err := e.Schedule(NewRecording{ProgrammeID: "p1"})
 	if err != nil {

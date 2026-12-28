@@ -47,6 +47,9 @@ type Config struct {
 	// Route returns the URL ffmpeg should open to read streamURL through a VPN exit (the
 	// loopback relay). Nil: exits aren't available.
 	Route func(exit, streamURL string) (string, error)
+	// Station returns the URL ffmpeg opens to read a channel that is played out here. Those
+	// channels need no tuner.
+	Station func(streamURL string) string
 }
 
 // Engine runs the DVR.
@@ -136,7 +139,7 @@ func (e *Engine) Tick() {
 			})
 			e.log.Warn("missed recording", "recording", r.ID, "title", r.Title)
 		case !now.Before(startAt):
-			if e.BusyTuners() >= e.cfg.Tuners {
+			if !store.IsStation(r.StreamURL) && e.BusyTuners() >= e.cfg.Tuners {
 				needTuner = true // live TV gives a tuner back; otherwise the conflict API warned ahead of time
 				continue
 			}
@@ -322,6 +325,12 @@ func (e *Engine) exitFor(channelID, fallback string) string {
 
 // input is what ffmpeg opens: the stream itself, or the relay through its VPN exit.
 func (e *Engine) input(channelID, streamURL, fallbackExit string) (string, error) {
+	if store.IsStation(streamURL) {
+		if e.cfg.Station == nil {
+			return "", errors.New("this server doesn't play out channels")
+		}
+		return e.cfg.Station(streamURL), nil
+	}
 	exit := e.exitFor(channelID, fallbackExit)
 	if exit == "" {
 		return streamURL, nil
@@ -344,6 +353,7 @@ type NewRecording struct {
 	Exit            string    `json:"exit,omitempty"`  // VPN exit for a stream URL without a channel
 	Force           bool      `json:"force,omitempty"` // schedule even if tuners conflict
 	Profile         string    `json:"profile,omitempty"`
+	Account         string    `json:"-"` // who asked
 }
 
 // Schedule creates a one-off recording. Returns ErrConflict (with the conflicts) when tuners
@@ -369,7 +379,7 @@ func (e *Engine) Schedule(req NewRecording) (store.Recording, []schedule.Conflic
 	if err != nil {
 		return store.Recording{}, nil, err
 	}
-	r.ProgrammeID, r.Description, r.Profile = req.ProgrammeID, description, strings.TrimSpace(req.Profile)
+	r.ProgrammeID, r.Description, r.Profile, r.Account = req.ProgrammeID, description, strings.TrimSpace(req.Profile), req.Account
 	if !req.Force {
 		if conflicts := e.conflictsWith(r); len(conflicts) > 0 {
 			return r, conflicts, ErrConflict
@@ -463,7 +473,10 @@ func DirName(title string, start time.Time, id string) string {
 }
 
 func (e *Engine) conflictsWith(r store.Recording) []schedule.Conflict {
-	all := append(e.store.Recordings(store.StatusScheduled, store.StatusRecording), r)
+	if store.IsStation(r.StreamURL) {
+		return nil
+	}
+	all := append(e.tunerRecordings(), r)
 	var mine []schedule.Conflict
 	for _, c := range schedule.Conflicts(all, e.cfg.Tuners) {
 		for _, id := range c.Recordings {
@@ -478,7 +491,18 @@ func (e *Engine) conflictsWith(r store.Recording) []schedule.Conflict {
 
 // Conflicts lists every upcoming tuner conflict.
 func (e *Engine) Conflicts() []schedule.Conflict {
-	return schedule.Conflicts(e.store.Recordings(store.StatusScheduled, store.StatusRecording), e.cfg.Tuners)
+	return schedule.Conflicts(e.tunerRecordings(), e.cfg.Tuners)
+}
+
+// tunerRecordings are the scheduled and running recordings that need a tuner.
+func (e *Engine) tunerRecordings() []store.Recording {
+	var out []store.Recording
+	for _, r := range e.store.Recordings(store.StatusScheduled, store.StatusRecording) {
+		if !store.IsStation(r.StreamURL) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // NewSeries is a recurring schedule request.
@@ -494,6 +518,7 @@ type NewSeries struct {
 	Exit            string         `json:"exit,omitempty"`
 	Profile         string         `json:"profile,omitempty"`
 	KeepLatest      int            `json:"keepLatest,omitempty"`
+	Account         string         `json:"-"` // who asked
 }
 
 // ScheduleSeries creates a recurring rule and its first occurrence.
@@ -514,7 +539,7 @@ func (e *Engine) ScheduleSeries(req NewSeries) (store.Series, error) {
 		ID: store.NewID(), Title: strings.TrimSpace(req.Title), ChannelID: req.ChannelID, StreamURL: req.StreamURL,
 		Weekdays: req.Weekdays, StartLocal: req.StartLocal, DurationSeconds: req.DurationSeconds,
 		TimeZone: req.TimeZone, Target: req.Target, Exit: req.Exit, Profile: strings.TrimSpace(req.Profile),
-		KeepLatest: req.KeepLatest, CreatedAt: e.now(),
+		KeepLatest: req.KeepLatest, Account: req.Account, CreatedAt: e.now(),
 	}
 	if s.Target != "" {
 		if _, ok := e.cfg.Storage.Get(s.Target); !ok {
@@ -574,7 +599,7 @@ func (e *Engine) materialiseSeries(now time.Time) {
 			e.log.Error("could not schedule series occurrence", "series", s.ID, "err", err.Error())
 			continue
 		}
-		r.Profile = s.Profile
+		r.Profile, r.Account = s.Profile, s.Account
 		_ = e.store.PutRecording(r)
 	}
 }

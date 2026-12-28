@@ -32,6 +32,11 @@ type snapshot struct {
 	Settings       Settings                 `json:"settings"`
 	// Devices get push notifications (keyed by APNs token).
 	Devices map[string]Device `json:"devices"`
+	// What Diffuse is connected to, who uses it, and the channels it plays out (platform.go).
+	Providers map[string]Provider `json:"providers"`
+	Accounts  map[string]Account  `json:"accounts"`
+	Packages  []Package           `json:"packages"`
+	Stations  map[string]Station  `json:"stations"`
 }
 
 // Store is an in-memory database persisted as one JSON file with atomic writes.
@@ -48,22 +53,11 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{path: filepath.Join(dir, "db.json")}
-	s.data = snapshot{
-		Version:    1,
-		Channels:   map[string]Channel{},
-		Programmes: map[string]Programme{},
-		Series:     map[string]Series{},
-		Recordings: map[string]Recording{},
-		Sessions:   map[string]Session{},
-		Exports:    map[string]Export{},
-		Exits:      map[string]Exit{},
-
-		StorageTargets: map[string]StorageTarget{},
-		Devices:        map[string]Device{},
-	}
+	s.data.Version = 1
 	raw, err := os.ReadFile(s.path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
+		s.ensureAll()
 		return s, s.saveLocked()
 	case err != nil:
 		return nil, err
@@ -71,6 +65,11 @@ func Open(dir string) (*Store, error) {
 	if err := json.Unmarshal(raw, &s.data); err != nil {
 		return nil, fmt.Errorf("reading %s: %w", s.path, err)
 	}
+	s.ensureAll()
+	return s, nil
+}
+
+func (s *Store) ensureAll() {
 	ensure(&s.data.Channels)
 	ensure(&s.data.Programmes)
 	ensure(&s.data.Series)
@@ -80,7 +79,9 @@ func Open(dir string) (*Store, error) {
 	ensure(&s.data.Exits)
 	ensure(&s.data.StorageTargets)
 	ensure(&s.data.Devices)
-	return s, nil
+	ensure(&s.data.Providers)
+	ensure(&s.data.Accounts)
+	ensure(&s.data.Stations)
 }
 
 func ensure[V any](m *map[string]V) {
@@ -278,14 +279,22 @@ func (s *Store) DeleteChannel(id string) error {
 
 // MARK: Guide
 
-// ReplaceGuide replaces all programmes, dropping anything that ended before `keepAfter`.
-func (s *Store) ReplaceGuide(programmes []Programme, keepAfter time.Time) error {
+// ReplaceGuide replaces the programmes of some sources at once (keyed by source: "" is a guide
+// imported by hand, else a provider or station), dropping what ended before keepAfter.
+func (s *Store) ReplaceGuide(bySource map[string][]Programme, keepAfter time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.data.Programmes = make(map[string]Programme, len(programmes))
-	for _, p := range programmes {
-		if p.Stop.After(keepAfter) {
-			s.data.Programmes[p.ID] = p
+	for id, p := range s.data.Programmes {
+		if _, ok := bySource[p.Source]; ok {
+			delete(s.data.Programmes, id)
+		}
+	}
+	for source, programmes := range bySource {
+		for _, p := range programmes {
+			if p.Stop.After(keepAfter) {
+				p.Source = source
+				s.data.Programmes[p.ID] = p
+			}
 		}
 	}
 	return s.saveLocked()

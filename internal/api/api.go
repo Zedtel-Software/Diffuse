@@ -15,24 +15,28 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Zedtel-Software/diffuse/internal/auth"
 	"github.com/Zedtel-Software/diffuse/internal/dvr"
 	"github.com/Zedtel-Software/diffuse/internal/egress"
 	"github.com/Zedtel-Software/diffuse/internal/export"
+	"github.com/Zedtel-Software/diffuse/internal/library"
 	"github.com/Zedtel-Software/diffuse/internal/logs"
 	"github.com/Zedtel-Software/diffuse/internal/m3u"
+	"github.com/Zedtel-Software/diffuse/internal/provider"
 	"github.com/Zedtel-Software/diffuse/internal/push"
 	"github.com/Zedtel-Software/diffuse/internal/quotes"
 	"github.com/Zedtel-Software/diffuse/internal/relay"
+	"github.com/Zedtel-Software/diffuse/internal/station"
 	"github.com/Zedtel-Software/diffuse/internal/storage"
 	"github.com/Zedtel-Software/diffuse/internal/store"
 	"github.com/Zedtel-Software/diffuse/internal/xmltv"
 )
 
 // Version of the server.
-const Version = "0.1.0"
+const Version = "0.2.2"
 
 // Server wires HTTP handlers to the engine.
 type Server struct {
@@ -55,11 +59,15 @@ type Server struct {
 	// Push sends notifications about recordings (nil: none).
 	Push *push.Notifier
 	// Quotes searches film and show subtitles (nil: not set up).
-	Quotes *quotes.Index
+	Quotes atomic.Pointer[quotes.Index]
 	// RadioURL is a station site whose stations.json is offered to apps.
 	RadioURL string
 	// SourcesFile keeps the apps' saved sources ("": not offered).
 	SourcesFile string
+	// Providers, Library and Stations: what Diffuse is connected to and the channels it builds.
+	Providers *provider.Hub
+	Library   *library.Library
+	Stations  *station.Manager
 
 	events *broadcaster
 }
@@ -78,29 +86,31 @@ func (s *Server) Handler() http.Handler {
 
 	// Signed in
 	h := func(pattern string, fn http.HandlerFunc) { mux.Handle(pattern, s.requireAuth(fn)) }
+	// Administrators only
+	a := func(pattern string, fn http.HandlerFunc) { mux.Handle(pattern, s.requireAdmin(fn)) }
 	h("POST /api/v1/logout", s.logout)
 
 	h("GET /api/v1/channels", s.listChannels)
-	h("POST /api/v1/channels", s.addChannel)
-	h("DELETE /api/v1/channels/{id}", s.deleteChannel)
-	h("POST /api/v1/channels/import", s.importChannels)
-	h("PUT /api/v1/channels/exit", s.setChannelExit)
+	a("POST /api/v1/channels", s.addChannel)
+	a("DELETE /api/v1/channels/{id}", s.deleteChannel)
+	a("POST /api/v1/channels/import", s.importChannels)
+	a("PUT /api/v1/channels/exit", s.setChannelExit)
 
 	h("GET /api/v1/exits", s.listExits)
-	h("POST /api/v1/exits", s.createExit)
-	h("PATCH /api/v1/exits/{id}", s.updateExit)
-	h("DELETE /api/v1/exits/{id}", s.deleteExit)
-	h("POST /api/v1/exits/{id}/check", s.checkExit)
+	a("POST /api/v1/exits", s.createExit)
+	a("PATCH /api/v1/exits/{id}", s.updateExit)
+	a("DELETE /api/v1/exits/{id}", s.deleteExit)
+	a("POST /api/v1/exits/{id}/check", s.checkExit)
 	h("GET /api/v1/relay", s.relay)
 
 	h("GET /api/v1/quotes", s.searchQuotes)
 	h("GET /api/v1/radio", s.listRadio)
 	h("GET /api/v1/sources", s.getSources)
-	h("PUT /api/v1/sources", s.putSources)
+	a("PUT /api/v1/sources", s.putSources)
 	h("GET /api/v1/profiles", s.getProfiles)
 	h("PUT /api/v1/profiles", s.putProfiles)
 	h("GET /api/v1/guide", s.guide)
-	h("POST /api/v1/guide/import", s.importGuide)
+	a("POST /api/v1/guide/import", s.importGuide)
 
 	h("GET /api/v1/recordings", s.listRecordings)
 	h("POST /api/v1/recordings", s.createRecording)
@@ -130,20 +140,50 @@ func (s *Server) Handler() http.Handler {
 
 	h("GET /api/v1/conflicts", s.conflicts)
 	h("GET /api/v1/storage", s.listStorage)
-	h("PUT /api/v1/storage/active", s.setActiveStorage)
-	h("POST /api/v1/storage", s.addStorage)
-	h("GET /api/v1/storage/rclone", s.rcloneInfo)
-	h("POST /api/v1/storage/{id}/check", s.checkStorage)
-	h("DELETE /api/v1/storage/{id}", s.deleteStorage)
+	a("PUT /api/v1/storage/active", s.setActiveStorage)
+	a("POST /api/v1/storage", s.addStorage)
+	a("GET /api/v1/storage/rclone", s.rcloneInfo)
+	a("POST /api/v1/storage/{id}/check", s.checkStorage)
+	a("DELETE /api/v1/storage/{id}", s.deleteStorage)
 
 	h("GET /api/v1/devices", s.listDevices)
 	h("POST /api/v1/devices", s.registerDevice)
 	h("DELETE /api/v1/devices/{token}", s.deleteDevice)
 	h("POST /api/v1/devices/{token}/test", s.testDevice)
 
-	h("GET /api/v1/logs", s.listLogs)
-	h("GET /api/v1/logs/stream", s.streamLogs)
+	a("GET /api/v1/logs", s.listLogs)
+	a("GET /api/v1/logs/stream", s.streamLogs)
 	h("GET /api/v1/events", s.streamEvents)
+
+	if s.Providers != nil {
+		a("GET /api/v1/providers", s.listProviders)
+		a("POST /api/v1/providers", s.createProvider)
+		a("PATCH /api/v1/providers/{id}", s.updateProvider)
+		a("DELETE /api/v1/providers/{id}", s.deleteProvider)
+		a("POST /api/v1/providers/{id}/refresh", s.refreshProvider)
+		for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
+			mux.HandleFunc(method+" /api/v1/connect/{id}/{path...}", s.connect) // checks the token itself
+		}
+	}
+	a("GET /api/v1/accounts", s.listAccounts)
+	a("POST /api/v1/accounts", s.createAccount)
+	a("PATCH /api/v1/accounts/{id}", s.updateAccount)
+	a("DELETE /api/v1/accounts/{id}", s.deleteAccount)
+	a("PUT /api/v1/packages", s.putPackages)
+	if s.Stations != nil {
+		a("GET /api/v1/stations", s.listStations)
+		a("POST /api/v1/stations", s.createStation)
+		a("PUT /api/v1/stations/{id}", s.updateStation)
+		a("DELETE /api/v1/stations/{id}", s.deleteStation)
+		a("POST /api/v1/stations/{id}/reset", s.resetStation)
+		a("GET /api/v1/library/search", s.searchLibrary)
+	}
+	h("GET /api/v1/playlist", s.playlistLinks)
+	h("POST /api/v1/playlist/reset", s.resetPlaylistKey)
+	// For other players, opened with ?key=
+	mux.HandleFunc("GET /iptv/channels.m3u", s.iptvPlaylist)
+	mux.HandleFunc("GET /iptv/xmltv.xml", s.iptvGuide)
+	mux.HandleFunc("GET /iptv/channel/{file}", s.iptvStream)
 
 	if s.Web != nil {
 		mux.Handle("GET /", http.FileServerFS(s.Web))
@@ -160,16 +200,6 @@ func (s *Server) RecordingChanged(r store.Recording) {
 }
 
 // MARK: Middleware
-
-func (s *Server) requireAuth(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.Auth.Valid(auth.TokenFrom(r)) {
-			writeError(w, http.StatusUnauthorized, "sign in required")
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
 
 type statusWriter struct {
 	http.ResponseWriter
@@ -275,13 +305,19 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"version":          Version,
 		"passwordRequired": !s.Auth.Open(),
 		"signedIn":         signedIn,
+		// People can sign in with their own name.
+		"accounts": s.hasAccounts(),
 	}
 	if signedIn {
+		me, _ := s.Auth.Who(auth.TokenFrom(r))
+		body["account"] = map[string]any{"id": me.Account.ID, "name": me.Account.Name, "admin": me.Admin, "packages": nonNil(me.Account.Packages)}
 		body["tuners"] = s.Engine.Tuners()
 		body["recordingNow"] = s.Engine.Active()
 		body["busyTuners"] = s.Engine.BusyTuners()
-		body["liveNow"] = len(s.Engine.LiveSessions())
-		body["storage"] = s.Storage.Describe()
+		body["liveNow"] = len(s.liveFor(me))
+		if me.Admin {
+			body["storage"] = s.Storage.Describe()
+		}
 		body["exportFormats"] = export.Formats
 		body["exits"] = len(s.Store.Exits())
 		body["vpnExits"] = s.Egress != nil
@@ -299,6 +335,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		Username string `json:"username"`
 		Password string `json:"password"`
 		Client   string `json:"client"`
 	}
@@ -306,7 +343,13 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	session, err := s.Auth.Login(req.Password, req.Client, auth.ClientIP(r))
+	var session store.Session
+	var err error
+	if strings.TrimSpace(req.Username) != "" {
+		session, err = s.Auth.LoginAs(r.Context(), req.Username, req.Password, req.Client, auth.ClientIP(r))
+	} else {
+		session, err = s.Auth.Login(req.Password, req.Client, auth.ClientIP(r))
+	}
 	switch {
 	case errors.Is(err, auth.ErrRateLimited):
 		w.Header().Set("Retry-After", "60")
@@ -316,13 +359,13 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
 	case err != nil:
-		s.fail(w, err)
+		writeError(w, http.StatusBadGateway, "couldn't sign in: "+err.Error())
 		return
 	}
 	expires := session.CreatedAt.Add(auth.SessionLifetime)
 	http.SetCookie(w, &http.Cookie{Name: "transfuse_session", Value: session.Token, Path: "/", Expires: expires, HttpOnly: true,
 		SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil})
-	s.Log.Info("signed in", "client", req.Client, "ip", auth.ClientIP(r))
+	s.Log.Info("signed in", "account", req.Username, "client", req.Client, "ip", auth.ClientIP(r))
 	writeJSON(w, http.StatusOK, map[string]any{"token": session.Token, "expiresAt": expires})
 }
 
@@ -335,7 +378,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 // MARK: Channels & guide
 
 func (s *Server) listChannels(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.Store.Channels())
+	writeJSON(w, http.StatusOK, s.channelsFor(person(r)))
 }
 
 func (s *Server) addChannel(w http.ResponseWriter, r *http.Request) {
@@ -356,6 +399,10 @@ func (s *Server) addChannel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteChannel(w http.ResponseWriter, r *http.Request) {
+	if c, err := s.Store.Channel(r.PathValue("id")); err == nil && c.Source != "m3u" && c.Source != "manual" {
+		writeError(w, http.StatusConflict, "this channel comes from a provider or the channel builder; change it there")
+		return
+	}
 	if err := s.Store.DeleteChannel(r.PathValue("id")); err != nil {
 		s.fail(w, err)
 		return
@@ -402,7 +449,25 @@ func (s *Server) guide(w http.ResponseWriter, r *http.Request) {
 		}
 		to = t
 	}
-	writeJSON(w, http.StatusOK, s.Store.Guide(q.Get("channel"), from, to))
+	writeJSON(w, http.StatusOK, s.guideFor(person(r), q.Get("channel"), from, to))
+}
+
+// replaceGuide stores a parsed guide, mapping XMLTV channel ids (tvg-id) onto ours where we can.
+func (s *Server) replaceGuide(g *xmltv.Guide) (int, error) {
+	byTVG := map[string]string{}
+	for _, c := range s.Store.Channels() {
+		if c.TVGID != "" {
+			byTVG[c.TVGID] = c.ID
+		}
+	}
+	matched := 0
+	for i := range g.Programmes {
+		if id, ok := byTVG[g.Programmes[i].ChannelID]; ok {
+			g.Programmes[i].ChannelID = id
+			matched++
+		}
+	}
+	return matched, s.Store.ReplaceGuide(map[string][]store.Programme{"": g.Programmes}, time.Now().Add(-6*time.Hour))
 }
 
 func (s *Server) importGuide(w http.ResponseWriter, r *http.Request) {
@@ -417,21 +482,8 @@ func (s *Server) importGuide(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	// Map XMLTV channel ids (tvg-id) onto our channel ids where we can.
-	byTVG := map[string]string{}
-	for _, c := range s.Store.Channels() {
-		if c.TVGID != "" {
-			byTVG[c.TVGID] = c.ID
-		}
-	}
-	matched := 0
-	for i := range g.Programmes {
-		if id, ok := byTVG[g.Programmes[i].ChannelID]; ok {
-			g.Programmes[i].ChannelID = id
-			matched++
-		}
-	}
-	if err := s.Store.ReplaceGuide(g.Programmes, time.Now().Add(-6*time.Hour)); err != nil {
+	matched, err := s.replaceGuide(&g)
+	if err != nil {
 		s.fail(w, err)
 		return
 	}
@@ -462,11 +514,12 @@ func (s *Server) listRecordings(w http.ResponseWriter, r *http.Request) {
 			statuses = append(statuses, store.Status(strings.TrimSpace(part)))
 		}
 	}
+	me := person(r)
 	profile, filter := r.URL.Query()["profile"]
 	out := []recordingView{}
 	for _, x := range s.Store.Recordings(statuses...) {
-		if !filter || forProfile(x.Profile, profile[0]) {
-			out = append(out, view(x))
+		if (!filter || forProfile(x.Profile, profile[0])) && s.mayRecording(me, x) {
+			out = append(out, viewFor(me, x))
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -478,6 +531,11 @@ func (s *Server) createRecording(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	me := person(r)
+	if !s.mayRecord(w, me, req.ChannelID, req.StreamURL, req.ProgrammeID) {
+		return
+	}
+	req.Account = me.Account.ID
 	rec, conflicts, err := s.Engine.Schedule(req)
 	if errors.Is(err, dvr.ErrConflict) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "all tuners are in use at that time", "conflicts": conflicts, "tuners": s.Engine.Tuners()})
@@ -488,19 +546,21 @@ func (s *Server) createRecording(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.RecordingChanged(rec)
-	writeJSON(w, http.StatusCreated, view(rec))
+	writeJSON(w, http.StatusCreated, viewFor(me, rec))
 }
 
 func (s *Server) getRecording(w http.ResponseWriter, r *http.Request) {
-	rec, err := s.Store.Recording(r.PathValue("id"))
-	if err != nil {
-		s.fail(w, err)
+	rec, ok := s.recordingFor(w, r, false)
+	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, view(rec))
+	writeJSON(w, http.StatusOK, viewFor(person(r), rec))
 }
 
 func (s *Server) updateRecording(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.recordingFor(w, r, true); !ok {
+		return
+	}
 	var p dvr.Patch
 	if err := decode(r, &p); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -512,10 +572,13 @@ func (s *Server) updateRecording(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.RecordingChanged(rec)
-	writeJSON(w, http.StatusOK, view(rec))
+	writeJSON(w, http.StatusOK, viewFor(person(r), rec))
 }
 
 func (s *Server) deleteRecording(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.recordingFor(w, r, true); !ok {
+		return
+	}
 	if err := s.Engine.Delete(r.PathValue("id")); err != nil {
 		s.fail(w, err)
 		return
@@ -524,25 +587,34 @@ func (s *Server) deleteRecording(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) stopRecording(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.recordingFor(w, r, true); !ok {
+		return
+	}
 	rec, err := s.Engine.Stop(r.PathValue("id"))
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, view(rec))
+	writeJSON(w, http.StatusOK, viewFor(person(r), rec))
 }
 
 func (s *Server) cancelRecording(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.recordingFor(w, r, true); !ok {
+		return
+	}
 	rec, err := s.Engine.Cancel(r.PathValue("id"))
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
 	s.RecordingChanged(rec)
-	writeJSON(w, http.StatusOK, view(rec))
+	writeJSON(w, http.StatusOK, viewFor(person(r), rec))
 }
 
 func (s *Server) rerunCommercials(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.recordingFor(w, r, true); !ok {
+		return
+	}
 	if err := s.Engine.RerunCommercials(r.PathValue("id")); err != nil {
 		s.fail(w, err)
 		return
@@ -554,9 +626,8 @@ func (s *Server) rerunCommercials(w http.ResponseWriter, r *http.Request) {
 // Recordings still in progress have an EVENT playlist without ENDLIST, so players
 // show a timeline that keeps growing.
 func (s *Server) hls(w http.ResponseWriter, r *http.Request) {
-	rec, err := s.Store.Recording(r.PathValue("id"))
-	if err != nil {
-		s.fail(w, err)
+	rec, ok := s.recordingFor(w, r, false)
+	if !ok {
 		return
 	}
 	serveHLS(w, r, s.Engine.Dir(rec), r.PathValue("file"))
@@ -606,11 +677,11 @@ func liveJSON(x dvr.LiveSession, viewer string) liveView {
 	return liveView{LiveSession: x, Viewer: viewer, PlaylistURL: "/api/v1/live/" + x.ID + "/hls/index.m3u8"}
 }
 
-func (s *Server) liveError(w http.ResponseWriter, err error) {
+func (s *Server) liveError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, dvr.ErrNoTuner):
-		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "tuners": s.Engine.Tuners(), "live": nonNil(s.Engine.LiveSessions()),
-			"recording": nonNil(s.Store.Recordings(store.StatusRecording))})
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "tuners": s.Engine.Tuners(), "live": nonNil(s.liveFor(person(r))),
+			"recording": s.recordingsFor(person(r), store.StatusRecording)})
 	case errors.Is(err, dvr.ErrLiveEnded):
 		writeError(w, http.StatusGone, err.Error())
 	case errors.Is(err, dvr.ErrLiveStart):
@@ -630,9 +701,13 @@ func (s *Server) watchLive(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "channelId is required")
 		return
 	}
+	if !s.mayChannel(person(r), req.ChannelID) {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
 	x, viewer, err := s.Engine.WatchLive(r.Context(), req.ChannelID)
 	if err != nil {
-		s.liveError(w, err)
+		s.liveError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, liveJSON(x, viewer))
@@ -640,33 +715,41 @@ func (s *Server) watchLive(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listLive(w http.ResponseWriter, r *http.Request) {
 	out := []liveView{}
-	for _, x := range s.Engine.LiveSessions() {
+	for _, x := range s.liveFor(person(r)) {
 		out = append(out, liveJSON(x, ""))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) getLive(w http.ResponseWriter, r *http.Request) {
-	x, err := s.Engine.LiveSessionInfo(r.PathValue("id"), r.URL.Query().Get("viewer"))
+	x, err := s.liveSession(r, r.URL.Query().Get("viewer"))
 	if err != nil {
-		s.liveError(w, err)
+		s.liveError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, liveJSON(x, ""))
 }
 
 func (s *Server) leaveLive(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.liveSession(r, ""); err != nil {
+		s.liveError(w, r, err)
+		return
+	}
+	if r.URL.Query().Get("viewer") == "" && !person(r).Admin {
+		writeError(w, http.StatusForbidden, "only an administrator can stop a channel for everyone")
+		return
+	}
 	if err := s.Engine.LeaveLive(r.PathValue("id"), r.URL.Query().Get("viewer")); err != nil {
-		s.liveError(w, err)
+		s.liveError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) liveHLS(w http.ResponseWriter, r *http.Request) {
-	x, err := s.Engine.LiveSessionInfo(r.PathValue("id"), "")
+	x, err := s.liveSession(r, "")
 	if err != nil {
-		s.liveError(w, err)
+		s.liveError(w, r, err)
 		return
 	}
 	serveHLS(w, r, s.Engine.LiveDir(x), r.PathValue("file"))
@@ -675,6 +758,9 @@ func (s *Server) liveHLS(w http.ResponseWriter, r *http.Request) {
 // MARK: Exports
 
 func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.recordingFor(w, r, false); !ok {
+		return
+	}
 	var req struct {
 		Format string `json:"format"`
 	}
@@ -702,6 +788,9 @@ func exportView(x store.Export) map[string]any {
 }
 
 func (s *Server) listExports(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.recordingFor(w, r, false); !ok {
+		return
+	}
 	var out []map[string]any
 	for _, x := range s.Store.Exports(r.PathValue("id")) {
 		out = append(out, exportView(x))
@@ -714,6 +803,11 @@ func (s *Server) listExports(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getExport(w http.ResponseWriter, r *http.Request) {
 	x, err := s.Store.Export(r.PathValue("id"))
+	if err == nil {
+		if rec, e := s.Store.Recording(x.RecordingID); e != nil || !s.mayRecording(person(r), rec) {
+			err = store.ErrNotFound
+		}
+	}
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -724,6 +818,11 @@ func (s *Server) getExport(w http.ResponseWriter, r *http.Request) {
 // downloadExport supports Range requests, so downloads resume.
 func (s *Server) downloadExport(w http.ResponseWriter, r *http.Request) {
 	x, err := s.Store.Export(r.PathValue("id"))
+	if err == nil {
+		if rec, e := s.Store.Recording(x.RecordingID); e != nil || !s.mayRecording(person(r), rec) {
+			err = store.ErrNotFound
+		}
+	}
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -750,10 +849,14 @@ func (s *Server) downloadExport(w http.ResponseWriter, r *http.Request) {
 // MARK: Series, conflicts, storage
 
 func (s *Server) listSeries(w http.ResponseWriter, r *http.Request) {
+	me := person(r)
 	profile, filter := r.URL.Query()["profile"]
 	out := []store.Series{}
 	for _, x := range s.Store.Series() {
-		if !filter || forProfile(x.Profile, profile[0]) {
+		if (!filter || forProfile(x.Profile, profile[0])) && s.mayChannel(me, x.ChannelID) {
+			if !me.Admin {
+				x.StreamURL = ""
+			}
 			out = append(out, x)
 		}
 	}
@@ -771,6 +874,11 @@ func (s *Server) createSeries(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	me := person(r)
+	if !s.mayRecord(w, me, req.ChannelID, req.StreamURL, "") {
+		return
+	}
+	req.Account = me.Account.ID
 	x, err := s.Engine.ScheduleSeries(req)
 	if err != nil {
 		s.fail(w, err)
@@ -780,6 +888,9 @@ func (s *Server) createSeries(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) updateSeries(w http.ResponseWriter, r *http.Request) {
+	if !s.ownSeries(w, r) {
+		return
+	}
 	var req dvr.SeriesPatch
 	if err := decode(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -794,6 +905,9 @@ func (s *Server) updateSeries(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) cancelSeries(w http.ResponseWriter, r *http.Request) {
+	if !s.ownSeries(w, r) {
+		return
+	}
 	if err := s.Engine.CancelSeries(r.PathValue("id")); err != nil {
 		s.fail(w, err)
 		return
@@ -813,6 +927,10 @@ func nonNil[T any](s []T) []T {
 }
 
 func (s *Server) listStorage(w http.ResponseWriter, r *http.Request) {
+	if !person(r).Admin {
+		writeJSON(w, http.StatusOK, []any{}) // where things are kept is the administrator's business
+		return
+	}
 	writeJSON(w, http.StatusOK, s.Storage.Describe())
 }
 
@@ -886,6 +1004,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request) {
+	me := person(r)
 	f, ok := sse(w)
 	if !ok {
 		return
@@ -899,7 +1018,10 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case rec := <-ch:
-			raw, _ := json.Marshal(view(rec))
+			if !s.mayRecording(me, rec) {
+				continue
+			}
+			raw, _ := json.Marshal(viewFor(me, rec))
 			fmt.Fprintf(w, "event: recording\ndata: %s\n\n", raw)
 			f.Flush()
 		case <-ping.C:

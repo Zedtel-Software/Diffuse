@@ -2,6 +2,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Zedtel-Software/diffuse/internal/store"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // SessionLifetime is how long a sign-in lasts.
@@ -29,6 +31,19 @@ type Auth struct {
 	store    *store.Store
 	limiter  *Limiter
 	now      func() time.Time
+	// Verify signs in people whose accounts are elsewhere (Jellyfin), returning their account
+	// and their token there. Nil: only accounts with a password here.
+	Verify func(ctx context.Context, name, password string) (store.Account, string, error)
+}
+
+// Person is who a request comes from.
+type Person struct {
+	Account store.Account // zero for the server's own password
+	// Admin may change the server's setup and sees every channel.
+	Admin bool
+	// Jellyfin is their own sign-in there ("" = none).
+	Jellyfin string
+	Token    string
 }
 
 func New(password string, st *store.Store) *Auth {
@@ -59,6 +74,64 @@ func (a *Auth) Login(password, client, ip string) (store.Session, error) {
 	return s, a.store.PutSession(s)
 }
 
+// LoginAs signs a person in by name.
+func (a *Auth) LoginAs(ctx context.Context, name, password, client, ip string) (store.Session, error) {
+	if !a.limiter.Allow(ip, a.now()) {
+		return store.Session{}, ErrRateLimited
+	}
+	name = strings.TrimSpace(name)
+	var account store.Account
+	jellyfin := ""
+	found := false
+	for _, x := range a.store.Accounts() {
+		if x.PasswordHash != "" && strings.EqualFold(x.Name, name) {
+			if bcrypt.CompareHashAndPassword([]byte(x.PasswordHash), []byte(password)) == nil {
+				account, found = x, true
+			}
+			break
+		}
+	}
+	if !found && a.Verify != nil {
+		var err error
+		if account, jellyfin, err = a.Verify(ctx, name, password); err == nil {
+			found = true
+		} else if !errors.Is(err, ErrWrongPassword) {
+			return store.Session{}, err // it couldn't be checked: not the person's fault
+		}
+	}
+	if !found || account.Disabled {
+		a.limiter.Fail(ip, a.now())
+		return store.Session{}, ErrWrongPassword
+	}
+	s := store.Session{Token: store.NewToken(), CreatedAt: a.now(), PasswordTag: a.Tag(), Client: client, AccountID: account.ID, JellyfinToken: jellyfin}
+	return s, a.store.PutSession(s)
+}
+
+// HashPassword prepares an account's password for storing.
+func HashPassword(password string) (string, error) {
+	h, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	return string(h), err
+}
+
+// Who returns the person behind a token.
+func (a *Auth) Who(token string) (Person, bool) {
+	if !a.Valid(token) {
+		return Person{}, false
+	}
+	if a.Open() {
+		return Person{Admin: true}, true
+	}
+	s, _ := a.store.Session(token)
+	if s.AccountID == "" {
+		return Person{Admin: true, Token: token}, true
+	}
+	account, err := a.store.Account(s.AccountID)
+	if err != nil {
+		return Person{}, false
+	}
+	return Person{Account: account, Admin: account.Admin, Jellyfin: s.JellyfinToken, Token: token}, true
+}
+
 // Valid reports whether token is a live session (always true when open).
 func (a *Auth) Valid(token string) bool {
 	if a.Open() {
@@ -68,7 +141,14 @@ func (a *Auth) Valid(token string) bool {
 		return false
 	}
 	s, ok := a.store.Session(token)
-	return ok && s.PasswordTag == a.Tag() && a.now().Sub(s.CreatedAt) < SessionLifetime
+	if !ok || s.PasswordTag != a.Tag() || a.now().Sub(s.CreatedAt) >= SessionLifetime {
+		return false
+	}
+	if s.AccountID == "" {
+		return true
+	}
+	account, err := a.store.Account(s.AccountID)
+	return err == nil && !account.Disabled
 }
 
 // Logout ends a session.
